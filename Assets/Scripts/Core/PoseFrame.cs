@@ -64,6 +64,12 @@ namespace RehabTrainer.Core
         /// <summary>Timestamp (Time.time) when this frame was captured.</summary>
         public float timestamp;
 
+        /// <summary>Inference latency in milliseconds (measured around Unity Inference Engine execution).</summary>
+        public float inferenceTimeMs;
+
+        /// <summary>True when inference ran on GPU (GPUCompute), false when on CPU.</summary>
+        public bool usedGpu;
+
         public bool IsValid =>
             isDetected &&
             landmarks != null && landmarks.Length == LandmarkCount &&
@@ -80,7 +86,9 @@ namespace RehabTrainer.Core
                 isDetected = false,
                 landmarks = new Vector3[LandmarkCount],
                 visibility = new float[LandmarkCount],
-                timestamp = 0f
+                timestamp = 0f,
+                inferenceTimeMs = 0f,
+                usedGpu = true
             };
         }
     }

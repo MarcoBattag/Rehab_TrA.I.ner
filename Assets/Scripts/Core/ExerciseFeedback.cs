@@ -29,9 +29,18 @@ namespace RehabTrainer.Core
         /// <summary>Number of valid repetitions completed.</summary>
         public int repCount;
 
-        /// <summary>Overall postural accuracy percentage (0..100).</summary>
+        /// <summary>Overall postural accuracy / synchronization score (0..100%).</summary>
         [Range(0f, 100f)]
         public float matchPercent;
+
+        /// <summary>Mean Euclidean distance between user keypoints and ghost avatar joints, in millimeters.</summary>
+        public float meanDeviationMm;
+
+        /// <summary>Mean angular deviation from target/ghost reference joint angles, in degrees.</summary>
+        public float meanAngleErrorDeg;
+
+        /// <summary>Spatial jitter (stability noise) of 3D keypoints in millimeters (evaluated when static).</summary>
+        public float spatialJitterMm;
 
         /// <summary>True when a joint exceeds the allowed posture tolerance.</summary>
         public bool hasError;
@@ -55,6 +64,9 @@ namespace RehabTrainer.Core
                 exercise = exercise,
                 repCount = 0,
                 matchPercent = 100f,
+                meanDeviationMm = 0f,
+                meanAngleErrorDeg = 0f,
+                spatialJitterMm = 0f,
                 hasError = false,
                 errorJoint = PoseLandmark.LeftKnee,
                 errorWorldPos = Vector3.zero,
