@@ -1,0 +1,242 @@
+using RehabTrainer.Core;
+using UnityEngine;
+
+namespace RehabTrainer.AR_UI
+{
+    /// <summary>
+    /// Displays, positions, and orients a 3D corrective directional arrow at
+    /// ExerciseFeedback.errorWorldPos pointing along ExerciseFeedback.correctionDir
+    /// whenever ExerciseFeedback.hasError is true.
+    /// Automatically builds a clean URP-compatible 3D arrow if no custom prefab is assigned.
+    /// </summary>
+    public class CorrectionArrowController : MonoBehaviour
+    {
+        [Header("Arrow Visual")]
+        [Tooltip("Optional custom 3D arrow prefab pointing along local +Z. If null, a procedural 3D arrow is created.")]
+        [SerializeField] private GameObject arrowPrefab;
+        [SerializeField] private Color arrowColor = new Color(1.00f, 0.30f, 0.28f, 1f);
+        [SerializeField, Min(0.05f)] private float arrowLength = 0.36f;
+        [SerializeField, Min(0.01f)] private float arrowRadius = 0.025f;
+
+        [Header("Motion & Smoothing")]
+        [SerializeField, Min(0f)] private float pulseAmplitude = 0.045f;
+        [SerializeField, Min(0f)] private float pulseFrequency = 4.5f;
+        [SerializeField, Min(0f)] private float positionSmoothSpeed = 14f;
+        [SerializeField, Min(0f)] private float rotationSmoothSpeed = 14f;
+
+        [Header("Optional Integrations (UI & Mock)")]
+        [SerializeField] private WorkoutUIManager uiManager;
+        [SerializeField] private MockFeedbackProvider mockProvider;
+
+        private GameObject _arrowInstance;
+        private Material _arrowMaterial;
+        private Mesh _coneMesh;
+
+        private bool _isActive;
+        private Vector3 _targetPosition;
+        private Quaternion _targetRotation = Quaternion.identity;
+        private Vector3 _targetDirection = Vector3.forward;
+
+        private void Awake()
+        {
+            BuildArrowVisual();
+            HideArrow();
+        }
+
+        private void OnEnable()
+        {
+            if (mockProvider != null)
+                mockProvider.OnFeedbackGenerated += ApplyFeedback;
+
+            if (uiManager != null)
+            {
+                uiManager.OnRestStarted += HideArrow;
+                uiManager.OnWorkoutEnded += HideArrow;
+            }
+        }
+
+        private void OnDisable()
+        {
+            if (mockProvider != null)
+                mockProvider.OnFeedbackGenerated -= ApplyFeedback;
+
+            if (uiManager != null)
+            {
+                uiManager.OnRestStarted -= HideArrow;
+                uiManager.OnWorkoutEnded -= HideArrow;
+            }
+        }
+
+        private void Update()
+        {
+            if (!_isActive || _arrowInstance == null)
+                return;
+
+            float dt = Time.deltaTime;
+            float pulse = Mathf.Sin(Time.time * pulseFrequency) * pulseAmplitude;
+            Vector3 desiredPos = _targetPosition + _targetDirection * pulse;
+
+            if (positionSmoothSpeed > 0f)
+            {
+                float tp = 1f - Mathf.Exp(-positionSmoothSpeed * dt);
+                _arrowInstance.transform.position = Vector3.Lerp(_arrowInstance.transform.position, desiredPos, tp);
+            }
+            else
+            {
+                _arrowInstance.transform.position = desiredPos;
+            }
+
+            if (rotationSmoothSpeed > 0f)
+            {
+                float tr = 1f - Mathf.Exp(-rotationSmoothSpeed * dt);
+                _arrowInstance.transform.rotation = Quaternion.Slerp(_arrowInstance.transform.rotation, _targetRotation, tr);
+            }
+            else
+            {
+                _arrowInstance.transform.rotation = _targetRotation;
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (_arrowMaterial != null) Destroy(_arrowMaterial);
+            if (_coneMesh != null) Destroy(_coneMesh);
+        }
+
+        #region Public API
+
+        /// <summary>
+        /// Activates, positions, and orients the 3D corrective arrow from ExerciseFeedback.
+        /// </summary>
+        public void ApplyFeedback(ExerciseFeedback feedback)
+        {
+            if (!feedback.hasError || feedback.correctionDir.sqrMagnitude < 0.0001f)
+            {
+                HideArrow();
+                return;
+            }
+
+            Vector3 dir = feedback.correctionDir.normalized;
+            _targetDirection = dir;
+            _targetPosition = feedback.errorWorldPos;
+            _targetRotation = Quaternion.LookRotation(dir, Vector3.up);
+
+            if (!_isActive && _arrowInstance != null)
+            {
+                _arrowInstance.transform.position = _targetPosition;
+                _arrowInstance.transform.rotation = _targetRotation;
+                _arrowInstance.SetActive(true);
+            }
+
+            _isActive = true;
+        }
+
+        public void HideArrow()
+        {
+            _isActive = false;
+            if (_arrowInstance != null && _arrowInstance.activeSelf)
+                _arrowInstance.SetActive(false);
+        }
+
+        #endregion
+
+        #region Procedural 3D Arrow Construction
+
+        private void BuildArrowVisual()
+        {
+            if (arrowPrefab != null)
+            {
+                _arrowInstance = Instantiate(arrowPrefab, transform);
+                _arrowInstance.name = "CorrectionArrow_Instance";
+                return;
+            }
+
+            Shader urpUnlit = Shader.Find("Universal Render Pipeline/Unlit");
+            if (urpUnlit == null)
+                urpUnlit = Shader.Find("Sprites/Default");
+
+            _arrowMaterial = new Material(urpUnlit) { color = arrowColor };
+
+            _arrowInstance = new GameObject("CorrectionArrow_Procedural");
+            _arrowInstance.transform.SetParent(transform, false);
+
+            float shaftLength = arrowLength * 0.65f;
+            float headLength = arrowLength * 0.35f;
+
+            // Shaft (Cylinder rotated to align along +Z)
+            GameObject shaft = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            shaft.name = "Shaft";
+            shaft.transform.SetParent(_arrowInstance.transform, false);
+            Collider shaftCol = shaft.GetComponent<Collider>();
+            if (shaftCol != null) Destroy(shaftCol);
+
+            shaft.transform.localPosition = new Vector3(0f, 0f, shaftLength * 0.5f);
+            shaft.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            shaft.transform.localScale = new Vector3(arrowRadius * 2f, shaftLength * 0.5f, arrowRadius * 2f);
+
+            Renderer shaftRend = shaft.GetComponent<Renderer>();
+            if (shaftRend != null)
+            {
+                shaftRend.sharedMaterial = _arrowMaterial;
+                shaftRend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
+
+            // Head (Procedural Cone pointing along +Z)
+            GameObject head = new GameObject("Head", typeof(MeshFilter), typeof(MeshRenderer));
+            head.transform.SetParent(_arrowInstance.transform, false);
+            head.transform.localPosition = new Vector3(0f, 0f, shaftLength);
+
+            _coneMesh = CreateConeMesh(arrowRadius * 2.4f, headLength, 16);
+            head.GetComponent<MeshFilter>().sharedMesh = _coneMesh;
+
+            MeshRenderer headRend = head.GetComponent<MeshRenderer>();
+            headRend.sharedMaterial = _arrowMaterial;
+            headRend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        }
+
+        private static Mesh CreateConeMesh(float radius, float height, int segments)
+        {
+            Mesh mesh = new Mesh { name = "ArrowConeMesh" };
+
+            int vertCount = segments + 2; // ring + tip + base center
+            Vector3[] vertices = new Vector3[vertCount];
+            int[] triangles = new int[segments * 6];
+
+            int tipIndex = segments;
+            int baseCenterIndex = segments + 1;
+
+            for (int i = 0; i < segments; i++)
+            {
+                float angle = (i / (float)segments) * Mathf.PI * 2f;
+                vertices[i] = new Vector3(Mathf.Cos(angle) * radius, Mathf.Sin(angle) * radius, 0f);
+            }
+
+            vertices[tipIndex] = new Vector3(0f, 0f, height);
+            vertices[baseCenterIndex] = Vector3.zero;
+
+            int t = 0;
+            for (int i = 0; i < segments; i++)
+            {
+                int next = (i + 1) % segments;
+
+                // Side triangle (facing outward along +Z tip)
+                triangles[t++] = i;
+                triangles[t++] = next;
+                triangles[t++] = tipIndex;
+
+                // Base cap triangle
+                triangles[t++] = baseCenterIndex;
+                triangles[t++] = next;
+                triangles[t++] = i;
+            }
+
+            mesh.vertices = vertices;
+            mesh.triangles = triangles;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        #endregion
+    }
+}
