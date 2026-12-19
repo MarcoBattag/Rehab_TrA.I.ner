@@ -16192,6 +16192,117 @@ CanvasRenderer:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 608519667}
   m_CullTransparentMesh: 1
+--- !u!1 &612222775
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 612222779}
+  - component: {fileID: 612222778}
+  - component: {fileID: 612222777}
+  - component: {fileID: 612222776}
+  m_Layer: 0
+  m_Name: integrazioneMath
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &612222776
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 612222775}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fb8675691a596ea439baa9a29a0bc990, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RehabTrainer.Math.MathToARBridge
+  evaluator: {fileID: 0}
+  mockPoseProvider: {fileID: 0}
+  syncMockWithGhostAnimator: 1
+  uiManager: {fileID: 0}
+  ghostController: {fileID: 0}
+  correctionArrow: {fileID: 0}
+  skeletonVisualizer: {fileID: 0}
+  disableARMockFeedbackProvider: 1
+--- !u!114 &612222777
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 612222775}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3a4dba6f609ef4641b4fe6e5ec51d050, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RehabTrainer.Math.ExerciseEvaluator
+  activeExercise: 0
+  customConfigs: []
+  mockPoseProvider: {fileID: 0}
+  ghostAnimator: {fileID: 0}
+  ghostMaterial: {fileID: 0}
+  jitterWindowFrames: 30
+  minLandmarkVisibility: 0.5
+  drawDebugGizmos: 1
+  logRepEvents: 1
+  currentFeedback:
+    exercise: 0
+    repCount: 0
+    matchPercent: 0
+    meanDeviationMm: 0
+    meanAngleErrorDeg: 0
+    spatialJitterMm: 0
+    hasError: 0
+    errorJoint: 0
+    errorWorldPos: {x: 0, y: 0, z: 0}
+    correctionDir: {x: 0, y: 0, z: 0}
+    message: 
+  currentFsmState: 0
+  primaryJointAngleDeg: 0
+  lastRepAverageMatch: 100
+--- !u!114 &612222778
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 612222775}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 65465e9de8423254b9c27ca062233075, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RehabTrainer.Math.MockPoseProvider
+  targetAnimator: {fileID: 0}
+  simulatedKneeOffsetZ: 0
+  simulatedHipOffsetY: 0
+  simulatedNoiseMm: 0
+  simulateDetectionLoss: 0
+  drawGizmos: 1
+  jointColor: {r: 0, g: 1, b: 1, a: 1}
+  boneColor: {r: 0, g: 1, b: 0, a: 1}
+  jointRadius: 0.025
+--- !u!4 &612222779
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 612222775}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: -1.51008, y: 2.3264, z: 8.80777}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &620087932
 GameObject:
   m_ObjectHideFlags: 0
@@ -35723,7 +35834,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1389642099}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 03c696ef4e7c2384a8eb703a0a51dbc7, type: 3}
   m_Name: 
@@ -57169,3 +57280,4 @@ SceneRoots:
   - {fileID: 295721}
   - {fileID: 628417560}
   - {fileID: 1389642106}
+  - {fileID: 612222779}
