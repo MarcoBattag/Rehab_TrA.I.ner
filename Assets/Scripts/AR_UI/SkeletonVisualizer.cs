@@ -1,0 +1,363 @@
+using RehabTrainer.Core;
+using UnityEngine;
+
+namespace RehabTrainer.AR_UI
+{
+    /// <summary>
+    /// Visualizes the 33 BlazePose 3D keypoints from PoseFrame using runtime spheres
+    /// (or a custom joint prefab) connected by anatomical LineRenderers.
+    /// Highlights the primary faulty joint in red when ExerciseFeedback.hasError is true.
+    /// </summary>
+    public class SkeletonVisualizer : MonoBehaviour
+    {
+        // Standard BlazePose anatomical bone connections (excluding face by default unless enabled)
+        private static readonly (PoseLandmark a, PoseLandmark b)[] BodyConnections =
+        {
+            // Torso
+            (PoseLandmark.LeftShoulder,  PoseLandmark.RightShoulder),
+            (PoseLandmark.LeftShoulder,  PoseLandmark.LeftHip),
+            (PoseLandmark.RightShoulder, PoseLandmark.RightHip),
+            (PoseLandmark.LeftHip,       PoseLandmark.RightHip),
+
+            // Left arm
+            (PoseLandmark.LeftShoulder,  PoseLandmark.LeftElbow),
+            (PoseLandmark.LeftElbow,     PoseLandmark.LeftWrist),
+            (PoseLandmark.LeftWrist,     PoseLandmark.LeftPinky),
+            (PoseLandmark.LeftWrist,     PoseLandmark.LeftIndex),
+            (PoseLandmark.LeftWrist,     PoseLandmark.LeftThumb),
+            (PoseLandmark.LeftPinky,     PoseLandmark.LeftIndex),
+
+            // Right arm
+            (PoseLandmark.RightShoulder, PoseLandmark.RightElbow),
+            (PoseLandmark.RightElbow,    PoseLandmark.RightWrist),
+            (PoseLandmark.RightWrist,    PoseLandmark.RightPinky),
+            (PoseLandmark.RightWrist,    PoseLandmark.RightIndex),
+            (PoseLandmark.RightWrist,    PoseLandmark.RightThumb),
+            (PoseLandmark.RightPinky,    PoseLandmark.RightIndex),
+
+            // Left leg
+            (PoseLandmark.LeftHip,       PoseLandmark.LeftKnee),
+            (PoseLandmark.LeftKnee,      PoseLandmark.LeftAnkle),
+            (PoseLandmark.LeftAnkle,     PoseLandmark.LeftHeel),
+            (PoseLandmark.LeftAnkle,     PoseLandmark.LeftFootIndex),
+            (PoseLandmark.LeftHeel,      PoseLandmark.LeftFootIndex),
+
+            // Right leg
+            (PoseLandmark.RightHip,      PoseLandmark.RightKnee),
+            (PoseLandmark.RightKnee,     PoseLandmark.RightAnkle),
+            (PoseLandmark.RightAnkle,    PoseLandmark.RightHeel),
+            (PoseLandmark.RightAnkle,    PoseLandmark.RightFootIndex),
+            (PoseLandmark.RightHeel,     PoseLandmark.RightFootIndex)
+        };
+
+        private static readonly (PoseLandmark a, PoseLandmark b)[] FaceConnections =
+        {
+            (PoseLandmark.Nose,          PoseLandmark.LeftEyeInner),
+            (PoseLandmark.LeftEyeInner,  PoseLandmark.LeftEye),
+            (PoseLandmark.LeftEye,       PoseLandmark.LeftEyeOuter),
+            (PoseLandmark.LeftEyeOuter,  PoseLandmark.LeftEar),
+            (PoseLandmark.Nose,          PoseLandmark.RightEyeInner),
+            (PoseLandmark.RightEyeInner, PoseLandmark.RightEye),
+            (PoseLandmark.RightEye,      PoseLandmark.RightEyeOuter),
+            (PoseLandmark.RightEyeOuter, PoseLandmark.RightEar),
+            (PoseLandmark.MouthLeft,     PoseLandmark.MouthRight)
+        };
+
+        [Header("Visual Settings")]
+        [Tooltip("Optional prefab for each of the 33 joints. If null, runtime spheres are generated.")]
+        [SerializeField] private GameObject jointPrefab;
+        [SerializeField, Min(0.01f)] private float jointRadius = 0.032f;
+        [SerializeField, Min(0.002f)] private float boneWidth = 0.014f;
+        [SerializeField, Range(0f, 1f)] private float minVisibility = 0.5f;
+        [SerializeField] private bool showFaceLandmarks = false;
+
+        [Header("Colors")]
+        [SerializeField] private Color jointColor = new Color(0.20f, 0.88f, 0.96f, 1f);
+        [SerializeField] private Color errorJointColor = new Color(0.95f, 0.24f, 0.26f, 1f);
+        [SerializeField] private Color boneColor = new Color(0.90f, 0.98f, 1.00f, 0.90f);
+
+        [Header("Optional Integrations (UI & Mock)")]
+        [SerializeField] private WorkoutUIManager uiManager;
+        [SerializeField] private MockFeedbackProvider mockProvider;
+        [SerializeField] private bool onlyVisibleDuringWorkout = true;
+
+        private GameObject _visualRoot;
+        private Transform[] _jointTransforms;
+        private Renderer[] _jointRenderers;
+        private LineRenderer[] _boneLines;
+        private (PoseLandmark a, PoseLandmark b)[] _activeConnections;
+
+        private Material _jointMaterial;
+        private Material _errorJointMaterial;
+        private Material _boneMaterial;
+
+        private bool _hasError;
+        private PoseLandmark _errorJoint;
+        private bool _visible = true;
+        private bool _inWorkout;
+
+        private void Awake()
+        {
+            BuildMaterials();
+            BuildSkeletonGeometry();
+        }
+
+        private void OnEnable()
+        {
+            if (mockProvider != null)
+            {
+                mockProvider.OnPoseFrameGenerated += UpdatePose;
+                mockProvider.OnFeedbackGenerated += ApplyFeedback;
+            }
+
+            if (uiManager != null)
+            {
+                uiManager.OnExerciseSelected += HandleExerciseSelected;
+                uiManager.OnWorkoutEnded += HandleWorkoutEnded;
+                uiManager.OnSkeletonVisibilitySettingChanged += SetVisible;
+            }
+        }
+
+        private void OnDisable()
+        {
+            if (mockProvider != null)
+            {
+                mockProvider.OnPoseFrameGenerated -= UpdatePose;
+                mockProvider.OnFeedbackGenerated -= ApplyFeedback;
+            }
+
+            if (uiManager != null)
+            {
+                uiManager.OnExerciseSelected -= HandleExerciseSelected;
+                uiManager.OnWorkoutEnded -= HandleWorkoutEnded;
+                uiManager.OnSkeletonVisibilitySettingChanged -= SetVisible;
+            }
+        }
+
+        private void Start()
+        {
+            if (uiManager != null)
+                _visible = uiManager.ShowSkeletonEnabled;
+
+            _inWorkout = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
+            RefreshRootVisibility();
+        }
+
+        private void OnDestroy()
+        {
+            if (_jointMaterial != null) Destroy(_jointMaterial);
+            if (_errorJointMaterial != null) Destroy(_errorJointMaterial);
+            if (_boneMaterial != null) Destroy(_boneMaterial);
+        }
+
+        #region Public API
+
+        /// <summary>
+        /// Updates all 33 joint transforms and anatomical LineRenderers from a PoseFrame.
+        /// </summary>
+        public void UpdatePose(PoseFrame frame)
+        {
+            if (_visualRoot == null)
+                return;
+
+            if (!ShouldRender() || !frame.IsValid)
+            {
+                SetAllElementsActive(false);
+                return;
+            }
+
+            // Update 33 joints
+            for (int i = 0; i < PoseFrame.LandmarkCount; i++)
+            {
+                bool isFace = i <= (int)PoseLandmark.MouthRight;
+                bool visible = (!isFace || showFaceLandmarks) && frame.visibility[i] >= minVisibility;
+
+                GameObject jointGo = _jointTransforms[i].gameObject;
+                if (jointGo.activeSelf != visible)
+                    jointGo.SetActive(visible);
+
+                if (visible)
+                {
+                    _jointTransforms[i].position = frame.landmarks[i];
+
+                    bool isErr = _hasError && i == (int)_errorJoint;
+                    float scale = isErr ? jointRadius * 2.8f : jointRadius * 2f;
+                    _jointTransforms[i].localScale = Vector3.one * scale;
+
+                    if (_jointRenderers[i] != null)
+                        _jointRenderers[i].sharedMaterial = isErr ? _errorJointMaterial : _jointMaterial;
+                }
+            }
+
+            // Update bones
+            for (int i = 0; i < _activeConnections.Length; i++)
+            {
+                int idxA = (int)_activeConnections[i].a;
+                int idxB = (int)_activeConnections[i].b;
+
+                bool showBone = _jointTransforms[idxA].gameObject.activeSelf
+                             && _jointTransforms[idxB].gameObject.activeSelf;
+
+                LineRenderer lr = _boneLines[i];
+                if (lr.enabled != showBone)
+                    lr.enabled = showBone;
+
+                if (showBone)
+                {
+                    lr.SetPosition(0, frame.landmarks[idxA]);
+                    lr.SetPosition(1, frame.landmarks[idxB]);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Highlights the primary faulty joint when ExerciseFeedback.hasError is true.
+        /// </summary>
+        public void ApplyFeedback(ExerciseFeedback feedback)
+        {
+            _hasError = feedback.hasError;
+            _errorJoint = feedback.errorJoint;
+        }
+
+        public void SetVisible(bool visible)
+        {
+            _visible = visible;
+            RefreshRootVisibility();
+        }
+
+        #endregion
+
+        #region Initialization
+
+        private void BuildMaterials()
+        {
+            Shader urpUnlit = Shader.Find("Universal Render Pipeline/Unlit");
+            if (urpUnlit == null)
+                urpUnlit = Shader.Find("Sprites/Default");
+
+            _jointMaterial = new Material(urpUnlit) { color = jointColor };
+            _errorJointMaterial = new Material(urpUnlit) { color = errorJointColor };
+            _boneMaterial = new Material(urpUnlit) { color = boneColor };
+        }
+
+        private void BuildSkeletonGeometry()
+        {
+            _visualRoot = new GameObject("BlazePoseSkeleton_Runtime");
+            _visualRoot.transform.SetParent(transform, false);
+
+            _jointTransforms = new Transform[PoseFrame.LandmarkCount];
+            _jointRenderers = new Renderer[PoseFrame.LandmarkCount];
+
+            for (int i = 0; i < PoseFrame.LandmarkCount; i++)
+            {
+                GameObject jointGo;
+                if (jointPrefab != null)
+                {
+                    jointGo = Instantiate(jointPrefab, _visualRoot.transform);
+                }
+                else
+                {
+                    jointGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    jointGo.transform.SetParent(_visualRoot.transform, false);
+                    Collider col = jointGo.GetComponent<Collider>();
+                    if (col != null) Destroy(col);
+                }
+
+                jointGo.name = $"Joint_{i}_{(PoseLandmark)i}";
+                jointGo.transform.localScale = Vector3.one * (jointRadius * 2f);
+
+                Renderer rend = jointGo.GetComponentInChildren<Renderer>();
+                if (rend != null)
+                {
+                    rend.sharedMaterial = _jointMaterial;
+                    rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    rend.receiveShadows = false;
+                }
+
+                jointGo.SetActive(false);
+                _jointTransforms[i] = jointGo.transform;
+                _jointRenderers[i] = rend;
+            }
+
+            int totalConnections = BodyConnections.Length + (showFaceLandmarks ? FaceConnections.Length : 0);
+            _activeConnections = new (PoseLandmark, PoseLandmark)[totalConnections];
+            for (int i = 0; i < BodyConnections.Length; i++)
+                _activeConnections[i] = BodyConnections[i];
+
+            if (showFaceLandmarks)
+            {
+                for (int i = 0; i < FaceConnections.Length; i++)
+                    _activeConnections[BodyConnections.Length + i] = FaceConnections[i];
+            }
+
+            _boneLines = new LineRenderer[_activeConnections.Length];
+            for (int i = 0; i < _activeConnections.Length; i++)
+            {
+                GameObject boneGo = new GameObject($"Bone_{_activeConnections[i].a}_{_activeConnections[i].b}");
+                boneGo.transform.SetParent(_visualRoot.transform, false);
+
+                LineRenderer lr = boneGo.AddComponent<LineRenderer>();
+                lr.positionCount = 2;
+                lr.useWorldSpace = true;
+                lr.startWidth = boneWidth;
+                lr.endWidth = boneWidth;
+                lr.numCapVertices = 4;
+                lr.sharedMaterial = _boneMaterial;
+                lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                lr.receiveShadows = false;
+                lr.enabled = false;
+
+                _boneLines[i] = lr;
+            }
+        }
+
+        private bool ShouldRender()
+        {
+            return _visible && (!onlyVisibleDuringWorkout || _inWorkout);
+        }
+
+        private void RefreshRootVisibility()
+        {
+            if (_visualRoot != null)
+                _visualRoot.SetActive(ShouldRender());
+        }
+
+        private void SetAllElementsActive(bool active)
+        {
+            if (_jointTransforms != null)
+            {
+                for (int i = 0; i < _jointTransforms.Length; i++)
+                {
+                    if (_jointTransforms[i] != null && _jointTransforms[i].gameObject.activeSelf != active)
+                        _jointTransforms[i].gameObject.SetActive(active);
+                }
+            }
+
+            if (_boneLines != null)
+            {
+                for (int i = 0; i < _boneLines.Length; i++)
+                {
+                    if (_boneLines[i] != null && _boneLines[i].enabled != active)
+                        _boneLines[i].enabled = active;
+                }
+            }
+        }
+
+        private void HandleExerciseSelected(ExerciseType exercise)
+        {
+            _inWorkout = true;
+            _hasError = false;
+            RefreshRootVisibility();
+        }
+
+        private void HandleWorkoutEnded()
+        {
+            _inWorkout = false;
+            _hasError = false;
+            SetAllElementsActive(false);
+            RefreshRootVisibility();
+        }
+
+        #endregion
+    }
+}
