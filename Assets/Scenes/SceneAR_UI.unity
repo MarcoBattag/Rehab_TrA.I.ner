@@ -7546,6 +7546,10 @@ PrefabInstance:
       propertyPath: m_Controller
       value: 
       objectReference: {fileID: 9100000, guid: 678007977dfa0df40a97da2d9e9522e8, type: 2}
+    - target: {fileID: 5866666021909216657, guid: fbbe387ccd5b51947a2874c3bf1c5019, type: 3}
+      propertyPath: m_ApplyRootMotion
+      value: 0
+      objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
     m_AddedGameObjects: []
@@ -7616,6 +7620,10 @@ PrefabInstance:
       propertyPath: m_Controller
       value: 
       objectReference: {fileID: 9100000, guid: 678007977dfa0df40a97da2d9e9522e8, type: 2}
+    - target: {fileID: 5866666021909216657, guid: ec28edb22b447f9419a8f1c82c8f33e0, type: 3}
+      propertyPath: m_ApplyRootMotion
+      value: 0
+      objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
     m_AddedGameObjects: []
@@ -16223,6 +16231,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: fb8675691a596ea439baa9a29a0bc990, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RehabTrainer.Math.MathToARBridge
+  aiPipeline: {fileID: 0}
+  preferLiveAIOverMock: 1
   evaluator: {fileID: 0}
   mockPoseProvider: {fileID: 0}
   syncMockWithGhostAnimator: 1
@@ -16231,6 +16241,8 @@ MonoBehaviour:
   correctionArrow: {fileID: 0}
   skeletonVisualizer: {fileID: 0}
   disableARMockFeedbackProvider: 1
+  showFullscreenWebcamBackground: 1
+  showBenchmarkReadout: 1
 --- !u!114 &612222777
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -48158,6 +48170,71 @@ CanvasRenderer:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1816107326}
   m_CullTransparentMesh: 1
+--- !u!1001 &1824501959
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 7583023780335195972, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: preferFrontCamera
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7583023780335195972, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: preferredWebCamIndex
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 26.44222
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 19.75084
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: 6.98124
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalRotation.w
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalRotation.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalRotation.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalRotation.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 8586248549183129254, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: m_Name
+      value: PoseAIPipeline
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+    m_RemovedGameObjects: []
+    m_AddedGameObjects: []
+    m_AddedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
 --- !u!1 &1826785207
 GameObject:
   m_ObjectHideFlags: 0
@@ -57281,3 +57358,4 @@ SceneRoots:
   - {fileID: 628417560}
   - {fileID: 1389642106}
   - {fileID: 612222779}
+  - {fileID: 1824501959}
