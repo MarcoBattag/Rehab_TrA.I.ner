@@ -47,6 +47,15 @@ namespace RehabTrainer.Math
 
         public PoseFrame CurrentFrame => currentFrame;
 
+        /// <summary>
+        /// Dynamically assigns the Humanoid Animator sampled by this mock provider
+        /// (e.g. when GhostController switches between Y Bot male and X Bot female).
+        /// </summary>
+        public void SetTargetAnimator(Animator animator)
+        {
+            targetAnimator = animator;
+        }
+
         private void Awake()
         {
             if (targetAnimator == null)
