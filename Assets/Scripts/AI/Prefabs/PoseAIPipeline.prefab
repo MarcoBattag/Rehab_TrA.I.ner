@@ -1,0 +1,91 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &8586248549183129254
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 8543087680168938295}
+  - component: {fileID: 7583023780335195972}
+  - component: {fileID: 1269822148579791987}
+  m_Layer: 0
+  m_Name: PoseAIPipeline
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &8543087680168938295
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8586248549183129254}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &7583023780335195972
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8586248549183129254}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 74ba0fe8b8b92e548a6506d04117f5a4, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RehabTrainer.AI.CameraFrameProvider
+  sourceMode: 0
+  arCameraManager: {fileID: 0}
+  preferredWebCamIndex: 0
+  preferFrontCamera: 1
+  requestedWidth: 1280
+  requestedHeight: 720
+  requestedFps: 30
+  testVideoClip: {fileID: 0}
+  testStaticTexture: {fileID: 0}
+  squareFrameSize: 512
+  mirrorHorizontally: 1
+  preprocessShader: {fileID: 4800000, guid: 1f4b430c40db244478127f336ee0b229, type: 3}
+--- !u!114 &1269822148579791987
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8586248549183129254}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c4dd43e88433da546be9fa546d03edcb, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::RehabTrainer.AI.PosePipelineController
+  poseDetectionModel: {fileID: 5022602860645237092, guid: 457acf2116d17da458107d846f5fa20f, type: 3}
+  poseLandmarksModel: {fileID: 5022602860645237092, guid: 667d39f49cceee24e91f71b828fd420b, type: 3}
+  preprocessShader: {fileID: 4800000, guid: 1f4b430c40db244478127f336ee0b229, type: 3}
+  preferGpu: 1
+  useRoiTracking: 1
+  redetectIntervalFrames: 90
+  detectionThreshold: 0.5
+  posePresenceThreshold: 0.5
+  enableSmoothing: 1
+  filterMinCutoff: 1.2
+  filterBeta: 0.06
+  filterDerivativeCutoff: 1
+  skeletonOrigin: {fileID: 0}
+  defaultWorldOrigin: {x: 0, y: 0, z: 2.5}
+  autoGroundToFloor: 1
+  defaultHipHeightMeters: 0.92
+  bodyScaleMultiplier: 1
+  onPoseFrameUnityEvent:
+    m_PersistentCalls:
+      m_Calls: []
