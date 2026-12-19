@@ -75,3 +75,9 @@ crashlytics-build.properties
 # OS generated files
 .DS_Store
 Thumbs.db
+
+# Local Module 3 test files
+Assets/Scripts/Math/Step2MathTester.cs
+Assets/Scripts/Math/Step2MathTester.cs.meta
+Assets/Scenes/Test_Math_Unity.unity
+Assets/Scenes/Test_Math_Unity.unity.meta
