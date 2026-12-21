@@ -4,6 +4,9 @@ using UnityEngine;
 using UnityEngine.Video;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
+#if UNITY_ANDROID
+using UnityEngine.Android;
+#endif
 
 namespace RehabTrainer.AI
 {
@@ -54,6 +57,7 @@ namespace RehabTrainer.AI
         private static readonly int OrientParamsId = Shader.PropertyToID("_OrientParams");
 
         private WebCamTexture _webCamTexture;
+        private RenderTexture _rawWebCamCopyRT;
         private Texture2D _arCpuTexture;
         private VideoPlayer _videoPlayer;
         private RenderTexture _videoRT;
@@ -71,6 +75,13 @@ namespace RehabTrainer.AI
 
         private ActiveSourceKind _activeSource = ActiveSourceKind.None;
         private bool _hasNewFrame;
+        private bool _waitingForCameraPermission;
+        private bool _cameraPermissionRequested;
+        private bool _usingDefaultWebCamResolution;
+        private int _activeWebCamDeviceIndex;
+        private int _androidFallbackAttempts;
+        private float _webCamStartTimestamp;
+        private float _lastWebCamProcessTime;
         private int _sourceWidth;
         private int _sourceHeight;
         private Vector4 _letterboxScaleOffset = new Vector4(1f, 1f, 0f, 0f);
@@ -125,17 +136,49 @@ namespace RehabTrainer.AI
             ReleaseResources();
         }
 
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            if (!isActiveAndEnabled)
+                return;
+
+            if (!pauseStatus)
+            {
+                // Resume or start camera after returning from Android background / system permission dialog
+                if (_activeSource == ActiveSourceKind.None)
+                {
+                    StartSource();
+                }
+                else if (_activeSource == ActiveSourceKind.WebCam && _webCamTexture != null && !_webCamTexture.isPlaying)
+                {
+                    try
+                    {
+                        _webCamTexture.Play();
+                        _webCamStartTimestamp = Time.unscaledTime;
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.LogWarning($"[CameraFrameProvider] WebCam resume failed, restarting source: {ex.Message}");
+                        StopSource();
+                        StartSource();
+                    }
+                }
+            }
+        }
+
         private void Update()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (_waitingForCameraPermission && Permission.HasUserAuthorizedPermission(Permission.Camera))
+            {
+                _waitingForCameraPermission = false;
+                StartSource();
+            }
+#endif
+
             switch (_activeSource)
             {
                 case ActiveSourceKind.WebCam:
-                    if (_webCamTexture != null && _webCamTexture.isPlaying &&
-                        _webCamTexture.width > 16 && _webCamTexture.height > 16 &&
-                        _webCamTexture.didUpdateThisFrame)
-                    {
-                        ProcessWebCamFrame();
-                    }
+                    UpdateWebCamStream();
                     break;
 
                 case ActiveSourceKind.Video:
@@ -158,6 +201,99 @@ namespace RehabTrainer.AI
             }
         }
 
+        private void UpdateWebCamStream()
+        {
+            if (_webCamTexture == null)
+                return;
+
+            bool validDimensions = _webCamTexture.isPlaying && _webCamTexture.width > 16 && _webCamTexture.height > 16;
+            if (!validDimensions)
+            {
+                // Watchdog: if Android Camera2 rejects 1280x720@30 or a multi-lens device stalls at 16x16,
+                // automatically retry with native hardware default resolution and then alternate camera index.
+                if ((Time.unscaledTime - _webCamStartTimestamp) > 2.5f && _androidFallbackAttempts < 3)
+                {
+                    _androidFallbackAttempts++;
+                    _usingDefaultWebCamResolution = true;
+
+                    WebCamDevice[] devices = WebCamTexture.devices;
+                    if (_androidFallbackAttempts >= 2 && devices != null && devices.Length > 1)
+                    {
+                        preferredWebCamIndex = (_activeWebCamDeviceIndex + 1) % devices.Length;
+                        preferFrontCamera = false;
+                    }
+
+                    Debug.LogWarning($"[CameraFrameProvider] WebCam initialization stalled ({_webCamTexture.width}x{_webCamTexture.height}), fallback attempt #{_androidFallbackAttempts}...");
+                    StopSource();
+                    StartSource();
+                }
+                return;
+            }
+
+            _androidFallbackAttempts = 0;
+
+            bool shouldProcessFrame = _webCamTexture.didUpdateThisFrame;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // Workaround for Unity Android Vulkan bug where WebCamTexture.didUpdateThisFrame can stay false
+            float minInterval = 1f / Mathf.Max(15, requestedFps);
+            if (!shouldProcessFrame && (Time.unscaledTime - _lastWebCamProcessTime) >= minInterval)
+            {
+                shouldProcessFrame = true;
+            }
+#endif
+
+            if (shouldProcessFrame)
+            {
+                _lastWebCamProcessTime = Time.unscaledTime;
+                ProcessWebCamFrame();
+            }
+        }
+
+        /// <summary>
+        /// Sets front vs rear camera preference (e.g. from Settings UI) and optionally restarts the active stream.
+        /// </summary>
+        public void SetPreferFrontCamera(bool front, bool restartIfNeeded = true)
+        {
+            bool changed = (preferFrontCamera != front) || (mirrorHorizontally != front);
+            preferFrontCamera = front;
+            mirrorHorizontally = front;
+
+            if (restartIfNeeded && changed && isActiveAndEnabled)
+            {
+                _usingDefaultWebCamResolution = false;
+                _androidFallbackAttempts = 0;
+                StopSource();
+                StartSource();
+            }
+        }
+
+        /// <summary>
+        /// Ensures an input stream is active (re-prompting for Android Camera permission if not yet granted).
+        /// </summary>
+        public void EnsureRunning()
+        {
+            if (!isActiveAndEnabled)
+                return;
+
+            EnsureResources();
+
+            if (_activeSource == ActiveSourceKind.None)
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                if (!Permission.HasUserAuthorizedPermission(Permission.Camera))
+                {
+                    _cameraPermissionRequested = false;
+                }
+#endif
+                StartSource();
+            }
+            else if (_activeSource == ActiveSourceKind.WebCam && _webCamTexture != null && !_webCamTexture.isPlaying)
+            {
+                StopSource();
+                StartSource();
+            }
+        }
+
         /// <summary>
         /// Cycles to the next available WebCam device at runtime (useful on laptops with front/rear or USB cameras).
         /// </summary>
@@ -169,6 +305,8 @@ namespace RehabTrainer.AI
 
             preferredWebCamIndex = (preferredWebCamIndex + 1) % devices.Length;
             preferFrontCamera = false;
+            _usingDefaultWebCamResolution = false;
+            _androidFallbackAttempts = 0;
             StopSource();
             sourceMode = InputSourceMode.WebCam;
             StartSource();
@@ -240,6 +378,13 @@ namespace RehabTrainer.AI
 
         private void ReleaseResources()
         {
+            if (_rawWebCamCopyRT != null)
+            {
+                _rawWebCamCopyRT.Release();
+                Destroy(_rawWebCamCopyRT);
+                _rawWebCamCopyRT = null;
+            }
+
             if (_squareFrameRT != null)
             {
                 _squareFrameRT.Release();
@@ -306,8 +451,11 @@ namespace RehabTrainer.AI
                 return;
             }
 
-            ActiveCameraName = "No WebCam Detected";
-            Debug.LogWarning("[CameraFrameProvider] No WebCam device found. Plug in a webcam or assign a Test Video Clip / Static Texture in the Inspector.");
+            if (!_waitingForCameraPermission)
+            {
+                ActiveCameraName = "No WebCam Detected";
+                Debug.LogWarning("[CameraFrameProvider] No WebCam device found. Plug in a webcam or assign a Test Video Clip / Static Texture in the Inspector.");
+            }
         }
 
         private void StopSource()
@@ -359,30 +507,66 @@ namespace RehabTrainer.AI
 
         private bool TryStartWebCam()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (!Permission.HasUserAuthorizedPermission(Permission.Camera))
+            {
+                _waitingForCameraPermission = true;
+                ActiveCameraName = "Permesso Fotocamera Mancante";
+                if (!_cameraPermissionRequested)
+                {
+                    _cameraPermissionRequested = true;
+                    Permission.RequestUserPermission(Permission.Camera);
+                }
+                return false;
+            }
+#endif
+
             WebCamDevice[] devices = WebCamTexture.devices;
             if (devices == null || devices.Length == 0)
                 return false;
 
             int chosenIndex = Mathf.Clamp(preferredWebCamIndex, 0, devices.Length - 1);
-            if (preferFrontCamera)
+            for (int i = 0; i < devices.Length; i++)
             {
-                for (int i = 0; i < devices.Length; i++)
+                if (devices[i].isFrontFacing == preferFrontCamera)
                 {
-                    if (devices[i].isFrontFacing)
-                    {
-                        chosenIndex = i;
-                        break;
-                    }
+                    chosenIndex = i;
+                    break;
                 }
             }
 
+            _activeWebCamDeviceIndex = chosenIndex;
             string deviceName = devices[chosenIndex].name;
-            _webCamTexture = new WebCamTexture(deviceName, requestedWidth, requestedHeight, requestedFps);
-            _webCamTexture.Play();
 
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+            mirrorHorizontally = devices[chosenIndex].isFrontFacing;
+#endif
+
+            try
+            {
+                if (_usingDefaultWebCamResolution)
+                {
+                    _webCamTexture = new WebCamTexture(deviceName);
+                }
+                else
+                {
+                    _webCamTexture = new WebCamTexture(deviceName, requestedWidth, requestedHeight, requestedFps);
+                }
+                _webCamTexture.Play();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[CameraFrameProvider] Requested WebCam settings failed ({ex.Message}), retrying with native default resolution.");
+                _usingDefaultWebCamResolution = true;
+                _webCamTexture = new WebCamTexture(deviceName);
+                _webCamTexture.Play();
+            }
+
+            _webCamStartTimestamp = Time.unscaledTime;
+            _lastWebCamProcessTime = 0f;
             _activeSource = ActiveSourceKind.WebCam;
             ActiveCameraName = $"WebCam: {deviceName}";
-            Debug.Log($"[CameraFrameProvider] Started WebCam '{deviceName}' ({requestedWidth}x{requestedHeight}@{requestedFps}fps).");
+            Debug.Log($"[CameraFrameProvider] Started WebCam '{deviceName}' (defaultRes={_usingDefaultWebCamResolution}).");
             return true;
         }
 
@@ -441,8 +625,35 @@ namespace RehabTrainer.AI
             _sourceWidth = swapped ? rawH : rawW;
             _sourceHeight = swapped ? rawW : rawH;
 
+            // Convert Android hardware external OES / Vulkan YCbCr camera texture into a standard ARGB32
+            // RenderTexture using Unity's built-in Blit BEFORE sampling in our custom URP HLSL shader.
+            EnsureRawWebCamCopyRT(rawW, rawH);
+            Graphics.Blit(_webCamTexture, _rawWebCamCopyRT);
+
             float rotRad = rotAngle * Mathf.Deg2Rad;
-            BlitToSquareFrame(_webCamTexture, _sourceWidth, _sourceHeight, rotRad, mirrorHorizontally, flipY);
+            BlitToSquareFrame(_rawWebCamCopyRT, _sourceWidth, _sourceHeight, rotRad, mirrorHorizontally, flipY);
+        }
+
+        private void EnsureRawWebCamCopyRT(int width, int height)
+        {
+            if (_rawWebCamCopyRT != null && _rawWebCamCopyRT.width == width && _rawWebCamCopyRT.height == height)
+                return;
+
+            if (_rawWebCamCopyRT != null)
+            {
+                _rawWebCamCopyRT.Release();
+                Destroy(_rawWebCamCopyRT);
+            }
+
+            _rawWebCamCopyRT = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32)
+            {
+                name = "BlazePose_RawWebCamCopy",
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                useMipMap = false,
+                autoGenerateMips = false
+            };
+            _rawWebCamCopyRT.Create();
         }
 
         private void OnARCameraFrameReceived(ARCameraFrameEventArgs args)

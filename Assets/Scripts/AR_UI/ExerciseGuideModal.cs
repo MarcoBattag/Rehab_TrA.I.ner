@@ -3,6 +3,7 @@ using RehabTrainer.Core;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.UI;
 using UnityEngine.Video;
 
@@ -392,8 +393,14 @@ namespace RehabTrainer.AR_UI
             _livePreviewCamera.backgroundColor = previewBackgroundColor;
             _livePreviewCamera.fieldOfView = 42f;
             _livePreviewCamera.nearClipPlane = 0.1f;
-            _livePreviewCamera.farClipPlane = 20f;
+            _livePreviewCamera.farClipPlane = 6f;
             _livePreviewCamera.depth = -10f;
+
+            UniversalAdditionalCameraData urpData = camGo.GetComponent<UniversalAdditionalCameraData>();
+            if (urpData == null)
+                urpData = camGo.AddComponent<UniversalAdditionalCameraData>();
+            urpData.renderPostProcessing = false;
+            urpData.renderShadows = false;
         }
 
         private void UpdateLivePreviewCameraPose()
@@ -430,7 +437,10 @@ namespace RehabTrainer.AR_UI
         {
             if (_videoRenderTexture == null)
             {
-                _videoRenderTexture = new RenderTexture(640, 360, 0, RenderTextureFormat.ARGB32);
+                RenderTextureFormat fmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGB32)
+                    ? RenderTextureFormat.ARGB32
+                    : RenderTextureFormat.Default;
+                _videoRenderTexture = new RenderTexture(640, 360, 16, fmt);
                 _videoRenderTexture.Create();
             }
         }

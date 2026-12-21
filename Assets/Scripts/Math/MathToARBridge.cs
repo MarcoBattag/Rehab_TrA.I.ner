@@ -56,6 +56,7 @@ namespace RehabTrainer.Math
 
         private Animator lastSyncedGhostAnimator;
         private bool usingLiveAI;
+        private bool hasStarted;
 
         // Digital Twin continuous phase sync state
         private float smoothedCyclePhase;
@@ -67,86 +68,79 @@ namespace RehabTrainer.Math
         private GameObject skeletonFixedAnchorObj;
 
         private static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
+        private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
 
-        // Runtime fullscreen webcam background (3D URP/Unlit Quad parented behind the Ghost Avatar,
-        // avoiding Unity 6 URP RenderGraph issues with ScreenSpaceCamera Canvases in Device Simulator)
+        // Runtime fullscreen webcam background (3D Unlit Quad parented behind the Ghost Avatar,
+        // avoiding Unity 6 URP RenderGraph issues with ScreenSpaceCamera Canvases)
         private GameObject webcamBgQuadObj;
         private Material webcamBgMaterial;
         private Camera attachedCamera;
         private GUIStyle benchmarkLabelStyle;
 
+        // Pre-allocated visual overlay buffer projecting BlazePose 2D+depth keypoints directly onto the camera video body
+        private readonly Vector3[] visualWorldLandmarks = new Vector3[PoseFrame.LandmarkCount];
+        private bool hasValidVisualOverlay;
+
         private void Awake()
         {
-            if (evaluator == null) evaluator = GetComponent<ExerciseEvaluator>();
-            if (mockPoseProvider == null) mockPoseProvider = GetComponent<MockPoseProvider>();
+            ResolveReferences();
 
-            if (aiPipeline == null) aiPipeline = FindFirstObjectByType<PosePipelineController>();
-            if (uiManager == null) uiManager = FindFirstObjectByType<WorkoutUIManager>();
-            if (ghostController == null) ghostController = FindFirstObjectByType<GhostController>();
-            if (correctionArrow == null) correctionArrow = FindFirstObjectByType<CorrectionArrowController>();
-            if (skeletonVisualizer == null) skeletonVisualizer = FindFirstObjectByType<SkeletonVisualizer>();
-
-            if (disableARMockFeedbackProvider)
+            if (preferLiveAIOverMock && aiPipeline != null)
             {
-                MockFeedbackProvider arMock = FindFirstObjectByType<MockFeedbackProvider>();
-                if (arMock != null && arMock.enabled)
-                {
-                    arMock.enabled = false;
-                    Debug.Log("[MathToARBridge] MockFeedbackProvider disattivato automaticamente.");
-                }
-            }
-
-            usingLiveAI = preferLiveAIOverMock && aiPipeline != null && aiPipeline.isActiveAndEnabled;
-
-            if (usingLiveAI)
-            {
+                EnsureAIPipelineEnabled();
+                // Pre-disable MockPoseProvider immediately so it never emits fake reps during startup
                 if (mockPoseProvider != null && mockPoseProvider.enabled)
                 {
                     mockPoseProvider.enabled = false;
                 }
-
-                if (ghostController != null)
-                {
-                    EnsureSkeletonFixedAnchor();
-                    aiPipeline.SetSkeletonOrigin(skeletonFixedAnchorObj.transform);
-                }
-
-                if (showFullscreenWebcamBackground)
-                {
-                    CreateFullscreenWebcamBackground();
-                }
-
-                Debug.Log("[MathToARBridge] Modalità LIVE AI attiva (PosePipelineController -> ExerciseEvaluator -> AR_UI).");
             }
-            else
+        }
+
+        private void Start()
+        {
+            hasStarted = true;
+            ResolveReferences();
+
+            if (!TryActivateLiveAIMode())
             {
-                Debug.Log("[MathToARBridge] Modalità MOCK attiva (MockPoseProvider -> ExerciseEvaluator -> AR_UI).");
+                ActivateMockFallbackMode();
             }
         }
 
         private void OnEnable()
         {
+            ResolveReferences();
+
             if (evaluator != null)
             {
+                evaluator.OnFeedbackUpdated -= HandleFeedbackUpdated;
                 evaluator.OnFeedbackUpdated += HandleFeedbackUpdated;
             }
 
-            if (usingLiveAI && aiPipeline != null)
+            if (hasStarted)
             {
-                aiPipeline.OnPoseFrameReady += HandleIncomingPose;
-            }
-            else if (mockPoseProvider != null)
-            {
-                mockPoseProvider.OnPoseUpdated += HandleIncomingPose;
+                if (!TryActivateLiveAIMode())
+                {
+                    ActivateMockFallbackMode();
+                }
             }
 
             if (uiManager != null)
             {
+                uiManager.OnExerciseSelected -= HandleExerciseSelected;
                 uiManager.OnExerciseSelected += HandleExerciseSelected;
+                uiManager.OnWorkoutStarted -= HandleExerciseSelected;
                 uiManager.OnWorkoutStarted += HandleExerciseSelected;
+                uiManager.OnSetStarted -= HandleSetStarted;
                 uiManager.OnSetStarted += HandleSetStarted;
+                uiManager.OnRestStarted -= HandlePauseOrStop;
                 uiManager.OnRestStarted += HandlePauseOrStop;
+                uiManager.OnWorkoutEnded -= HandlePauseOrStop;
                 uiManager.OnWorkoutEnded += HandlePauseOrStop;
+                uiManager.OnUseFrontCameraSettingChanged -= HandleUseFrontCameraChanged;
+                uiManager.OnUseFrontCameraSettingChanged += HandleUseFrontCameraChanged;
             }
         }
 
@@ -174,6 +168,7 @@ namespace RehabTrainer.Math
                 uiManager.OnSetStarted -= HandleSetStarted;
                 uiManager.OnRestStarted -= HandlePauseOrStop;
                 uiManager.OnWorkoutEnded -= HandlePauseOrStop;
+                uiManager.OnUseFrontCameraSettingChanged -= HandleUseFrontCameraChanged;
             }
         }
 
@@ -195,11 +190,149 @@ namespace RehabTrainer.Math
 
         private void Update()
         {
+            if (preferLiveAIOverMock && !usingLiveAI)
+            {
+                TryActivateLiveAIMode();
+            }
+
+            bool guideOpen = uiManager != null && uiManager.IsGuideModalOpen;
+            if (skeletonVisualizer != null)
+            {
+                skeletonVisualizer.SetGuideModalSuppressed(guideOpen);
+            }
+            if (guideOpen && correctionArrow != null)
+            {
+                correctionArrow.HideArrow();
+            }
+
             SyncGhostAnimatorIfChanged();
             UpdateSkeletonFixedAnchorPosition();
             UpdateTestVideoSync();
             UpdateFullscreenWebcamBackground();
             UpdateDigitalTwinGhostSync();
+        }
+
+        private void ResolveReferences()
+        {
+            if (evaluator == null) evaluator = GetComponent<ExerciseEvaluator>();
+            if (mockPoseProvider == null) mockPoseProvider = GetComponent<MockPoseProvider>() ?? FindFirstObjectByType<MockPoseProvider>();
+            if (aiPipeline == null) aiPipeline = FindFirstObjectByType<PosePipelineController>(FindObjectsInactive.Include);
+            if (uiManager == null) uiManager = FindFirstObjectByType<WorkoutUIManager>();
+            if (ghostController == null) ghostController = FindFirstObjectByType<GhostController>();
+            if (correctionArrow == null) correctionArrow = FindFirstObjectByType<CorrectionArrowController>();
+            if (skeletonVisualizer == null) skeletonVisualizer = FindFirstObjectByType<SkeletonVisualizer>();
+
+            if (disableARMockFeedbackProvider)
+            {
+                MockFeedbackProvider arMock = FindFirstObjectByType<MockFeedbackProvider>();
+                if (arMock != null && arMock.enabled)
+                {
+                    arMock.enabled = false;
+                    Debug.Log("[MathToARBridge] MockFeedbackProvider disattivato automaticamente.");
+                }
+            }
+        }
+
+        private void EnsureAIPipelineEnabled()
+        {
+            if (aiPipeline == null)
+                return;
+
+            if (!aiPipeline.gameObject.activeSelf)
+                aiPipeline.gameObject.SetActive(true);
+            if (!aiPipeline.enabled)
+                aiPipeline.enabled = true;
+
+            CameraFrameProvider cfp = aiPipeline.GetComponent<CameraFrameProvider>();
+            if (cfp != null)
+            {
+                if (uiManager != null)
+                {
+                    cfp.SetPreferFrontCamera(uiManager.UseFrontCameraEnabled, restartIfNeeded: false);
+                }
+                if (!cfp.enabled)
+                {
+                    cfp.enabled = true;
+                }
+            }
+        }
+
+        private bool TryActivateLiveAIMode()
+        {
+            if (!preferLiveAIOverMock)
+                return false;
+
+            if (aiPipeline == null)
+                aiPipeline = FindFirstObjectByType<PosePipelineController>(FindObjectsInactive.Include);
+
+            if (aiPipeline == null)
+                return false;
+
+            EnsureAIPipelineEnabled();
+
+            // Check activeInHierarchy + enabled rather than Behaviour.isActiveAndEnabled,
+            // which can report false during standalone AwakeFromLoadQueue ordering.
+            if (!aiPipeline.enabled || !aiPipeline.gameObject.activeInHierarchy)
+                return false;
+
+            usingLiveAI = true;
+
+            if (mockPoseProvider != null)
+            {
+                mockPoseProvider.OnPoseUpdated -= HandleIncomingPose;
+                if (mockPoseProvider.enabled)
+                    mockPoseProvider.enabled = false;
+            }
+
+            aiPipeline.OnPoseFrameReady -= HandleIncomingPose;
+            aiPipeline.OnPoseFrameReady += HandleIncomingPose;
+
+            if (uiManager != null && aiPipeline.CameraProvider != null)
+            {
+                aiPipeline.CameraProvider.SetPreferFrontCamera(uiManager.UseFrontCameraEnabled, restartIfNeeded: false);
+            }
+
+            if (ghostController != null)
+            {
+                EnsureSkeletonFixedAnchor();
+                aiPipeline.SetSkeletonOrigin(skeletonFixedAnchorObj.transform);
+            }
+
+            if (showFullscreenWebcamBackground)
+            {
+                EnsureFullscreenWebcamBackground();
+            }
+
+            Debug.Log("[MathToARBridge] Modalità LIVE AI attiva (PosePipelineController -> ExerciseEvaluator -> AR_UI).");
+            return true;
+        }
+
+        private void ActivateMockFallbackMode()
+        {
+            usingLiveAI = false;
+
+            if (aiPipeline != null)
+            {
+                aiPipeline.OnPoseFrameReady -= HandleIncomingPose;
+            }
+
+            if (mockPoseProvider != null)
+            {
+                if (!mockPoseProvider.enabled)
+                    mockPoseProvider.enabled = true;
+                mockPoseProvider.OnPoseUpdated -= HandleIncomingPose;
+                mockPoseProvider.OnPoseUpdated += HandleIncomingPose;
+            }
+
+            Debug.Log("[MathToARBridge] Modalità MOCK attiva (MockPoseProvider -> ExerciseEvaluator -> AR_UI).");
+        }
+
+        private void HandleUseFrontCameraChanged(bool useFrontCamera)
+        {
+            if (aiPipeline != null && aiPipeline.CameraProvider != null)
+            {
+                aiPipeline.CameraProvider.SetPreferFrontCamera(useFrontCamera, restartIfNeeded: true);
+            }
         }
 
         /// <summary>
@@ -210,26 +343,33 @@ namespace RehabTrainer.Math
             HandleIncomingPose(userPose);
         }
 
-        private void CreateFullscreenWebcamBackground()
+        private void EnsureFullscreenWebcamBackground()
         {
+            if (webcamBgQuadObj != null && webcamBgMaterial != null)
+                return;
+
             attachedCamera = Camera.main != null ? Camera.main : FindFirstObjectByType<Camera>();
             if (attachedCamera == null)
                 return;
 
-            webcamBgQuadObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            webcamBgQuadObj.name = "WebcamBackgroundQuad";
+            if (webcamBgQuadObj == null)
+            {
+                webcamBgQuadObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                webcamBgQuadObj.name = "WebcamBackgroundQuad";
 
-            // Remove collider so it never blocks AR/UI raycasts
-            Collider col = webcamBgQuadObj.GetComponent<Collider>();
-            if (col != null)
-                Destroy(col);
+                // Remove collider so it never blocks AR/UI raycasts
+                Collider col = webcamBgQuadObj.GetComponent<Collider>();
+                if (col != null)
+                    Destroy(col);
 
-            webcamBgQuadObj.transform.SetParent(attachedCamera.transform, false);
-            webcamBgQuadObj.transform.localRotation = Quaternion.identity;
+                webcamBgQuadObj.transform.SetParent(attachedCamera.transform, false);
+                webcamBgQuadObj.transform.localRotation = Quaternion.identity;
+            }
 
             Shader unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
-            if (unlitShader == null)
-                unlitShader = Shader.Find("Unlit/Texture");
+            if (unlitShader == null) unlitShader = Shader.Find("Unlit/Texture");
+            if (unlitShader == null) unlitShader = Shader.Find("Sprites/Default");
+            if (unlitShader == null) unlitShader = Shader.Find("UI/Default");
 
             if (unlitShader != null)
             {
@@ -237,6 +377,11 @@ namespace RehabTrainer.Math
                 {
                     name = "WebcamBackground (Runtime)"
                 };
+
+                if (webcamBgMaterial.HasProperty(BaseColorId))
+                    webcamBgMaterial.SetColor(BaseColorId, Color.white);
+                if (webcamBgMaterial.HasProperty(ColorId))
+                    webcamBgMaterial.SetColor(ColorId, Color.white);
 
                 MeshRenderer renderer = webcamBgQuadObj.GetComponent<MeshRenderer>();
                 renderer.sharedMaterial = webcamBgMaterial;
@@ -249,14 +394,18 @@ namespace RehabTrainer.Math
 
         private void UpdateFullscreenWebcamBackground()
         {
-            if (webcamBgQuadObj == null || webcamBgMaterial == null)
-                return;
-
             if (!showFullscreenWebcamBackground || !usingLiveAI || aiPipeline == null)
             {
-                if (webcamBgQuadObj.activeSelf)
+                if (webcamBgQuadObj != null && webcamBgQuadObj.activeSelf)
                     webcamBgQuadObj.SetActive(false);
                 return;
+            }
+
+            if (webcamBgQuadObj == null || webcamBgMaterial == null)
+            {
+                EnsureFullscreenWebcamBackground();
+                if (webcamBgQuadObj == null || webcamBgMaterial == null)
+                    return;
             }
 
             CameraFrameProvider cam = aiPipeline.CameraProvider;
@@ -285,52 +434,36 @@ namespace RehabTrainer.Math
             }
 
             // Place well behind the 3D Ghost Avatar (z ~ 2.5m) inside camera clip planes
-            float distance = Mathf.Clamp(25f, attachedCamera.nearClipPlane + 8f, attachedCamera.farClipPlane - 2f);
+            ComputeWebcamQuadDimensions(
+                attachedCamera,
+                Mathf.Max(0.1f, cam.OrientedAspectRatio),
+                fitFullBodyWithoutCropping,
+                out float distance,
+                out float quadWidth,
+                out float quadHeight);
+
             webcamBgQuadObj.transform.localPosition = new Vector3(0f, 0f, distance);
-
-            // Compute exact camera frustum dimensions at that distance and cover-fit the webcam aspect ratio
-            float frustumHeight = 2f * distance * Mathf.Tan(attachedCamera.fieldOfView * 0.5f * Mathf.Deg2Rad);
-            float frustumWidth = frustumHeight * Mathf.Max(0.1f, attachedCamera.aspect);
-            float contentAspect = Mathf.Max(0.1f, cam.OrientedAspectRatio);
-
-            float quadWidth;
-            float quadHeight;
-            if (fitFullBodyWithoutCropping)
-            {
-                // Contain/Fit mode: preserves full head-to-feet height without vertical cropping
-                if (contentAspect >= attachedCamera.aspect)
-                {
-                    quadWidth = frustumWidth;
-                    quadHeight = quadWidth / contentAspect;
-                }
-                else
-                {
-                    quadHeight = frustumHeight;
-                    quadWidth = quadHeight * contentAspect;
-                }
-            }
-            else
-            {
-                // Cover mode: fills 100% of screen area (may crop top/bottom or sides)
-                if (contentAspect >= attachedCamera.aspect)
-                {
-                    quadHeight = frustumHeight;
-                    quadWidth = quadHeight * contentAspect;
-                }
-                else
-                {
-                    quadWidth = frustumWidth;
-                    quadHeight = quadWidth / contentAspect;
-                }
-            }
-
             webcamBgQuadObj.transform.localScale = new Vector3(quadWidth, quadHeight, 1f);
 
-            // Bind SquareFrameTexture and crop out black letterbox bars cleanly via UV tiling/offset
+            // Bind SquareFrameTexture on both _BaseMap (URP/Unlit) and _MainTex (Unlit/Texture, Sprites/Default)
             Vector4 lb = cam.LetterboxScaleOffset;
-            webcamBgMaterial.SetTexture(BaseMapId, cam.SquareFrameTexture);
-            webcamBgMaterial.SetTextureScale(BaseMapId, new Vector2(Mathf.Max(0.01f, lb.x), Mathf.Max(0.01f, lb.y)));
-            webcamBgMaterial.SetTextureOffset(BaseMapId, new Vector2(lb.z, lb.w));
+            Vector2 uvScale = new Vector2(Mathf.Max(0.01f, lb.x), Mathf.Max(0.01f, lb.y));
+            Vector2 uvOffset = new Vector2(lb.z, lb.w);
+            Texture frameTex = cam.SquareFrameTexture;
+
+            if (webcamBgMaterial.HasProperty(BaseMapId))
+            {
+                webcamBgMaterial.SetTexture(BaseMapId, frameTex);
+                webcamBgMaterial.SetTextureScale(BaseMapId, uvScale);
+                webcamBgMaterial.SetTextureOffset(BaseMapId, uvOffset);
+            }
+
+            if (webcamBgMaterial.HasProperty(MainTexId))
+            {
+                webcamBgMaterial.SetTexture(MainTexId, frameTex);
+                webcamBgMaterial.SetTextureScale(MainTexId, uvScale);
+                webcamBgMaterial.SetTextureOffset(MainTexId, uvOffset);
+            }
         }
 
         private void SyncGhostAnimatorIfChanged()
@@ -358,41 +491,135 @@ namespace RehabTrainer.Math
             }
         }
 
-        private void EnsureSkeletonFixedAnchor()
+        private static void ComputeWebcamQuadDimensions(
+            Camera camObj,
+            float contentAspect,
+            bool fitFullBody,
+            out float distance,
+            out float quadWidth,
+            out float quadHeight)
         {
-            if (skeletonFixedAnchorObj == null)
-            {
-                skeletonFixedAnchorObj = new GameObject("SkeletonFixedAnchor");
-                skeletonFixedAnchorObj.transform.rotation = Quaternion.identity;
-            }
+            distance = Mathf.Clamp(25f, camObj.nearClipPlane + 8f, camObj.farClipPlane - 2f);
+            float frustumHeight = 2f * distance * Mathf.Tan(camObj.fieldOfView * 0.5f * Mathf.Deg2Rad);
+            float frustumWidth = frustumHeight * Mathf.Max(0.1f, camObj.aspect);
 
-            UpdateSkeletonFixedAnchorPosition();
+            if (fitFullBody)
+            {
+                // Contain/Fit mode: keeps full head-to-feet height visible on any screen/tablet
+                if (contentAspect >= camObj.aspect)
+                {
+                    quadWidth = frustumWidth;
+                    quadHeight = quadWidth / contentAspect;
+                }
+                else
+                {
+                    quadHeight = frustumHeight;
+                    quadWidth = quadHeight * contentAspect;
+                }
+            }
+            else
+            {
+                // Cover mode: fills 100% of screen area
+                if (contentAspect >= camObj.aspect)
+                {
+                    quadHeight = frustumHeight;
+                    quadWidth = quadHeight * contentAspect;
+                }
+                else
+                {
+                    quadWidth = frustumWidth;
+                    quadHeight = quadWidth / contentAspect;
+                }
+            }
         }
 
-        private void UpdateSkeletonFixedAnchorPosition()
+        private PoseFrame BuildCameraAlignedVisualPose(in PoseFrame metricPose)
         {
-            if (skeletonFixedAnchorObj == null || ghostController == null)
-                return;
+            hasValidVisualOverlay = false;
 
-            // Follow AR room position of the Ghost while keeping rotation fixed to camera space
-            skeletonFixedAnchorObj.transform.position = ghostController.transform.position;
-            skeletonFixedAnchorObj.transform.rotation = Quaternion.identity;
+            if (!usingLiveAI || aiPipeline == null || !metricPose.IsValid)
+                return metricPose;
+
+            CameraFrameProvider cam = aiPipeline.CameraProvider;
+            if (cam == null || !cam.IsReady || cam.IsUsingARCamera)
+                return metricPose;
+
+            if (attachedCamera == null)
+            {
+                attachedCamera = Camera.main != null ? Camera.main : FindFirstObjectByType<Camera>();
+                if (attachedCamera == null)
+                    return metricPose;
+            }
+
+            ComputeWebcamQuadDimensions(
+                attachedCamera,
+                Mathf.Max(0.1f, cam.OrientedAspectRatio),
+                fitFullBodyWithoutCropping,
+                out float quadDist,
+                out float quadW,
+                out float quadH);
+
+            Vector4 lb = cam.LetterboxScaleOffset;
+            float sx = Mathf.Max(0.0001f, lb.x);
+            float sy = Mathf.Max(0.0001f, lb.y);
+
+            Vector2[] square2D = aiPipeline.SquareImageLandmarks2D;
+            Vector3[] hip3D = aiPipeline.HipCenteredLandmarks;
+            if (square2D == null || square2D.Length < PoseFrame.LandmarkCount)
+                return metricPose;
+
+            const float BaseOverlayDepthMeters = 2.4f;
+            float minDepth = attachedCamera.nearClipPlane + 0.5f;
+            float maxDepth = quadDist - 2f;
+
+            for (int i = 0; i < PoseFrame.LandmarkCount; i++)
+            {
+                Vector2 sqTL = square2D[i];
+                // Map Top-Left [0,1] square texture coordinates -> Unity bottom-left UV -> WebcamBackgroundQuad mesh [0,1]
+                float meshU = (sqTL.x - lb.z) / sx;
+                float meshV = ((1f - sqTL.y) - lb.w) / sy;
+
+                float xOnQuad = (meshU - 0.5f) * quadW;
+                float yOnQuad = (meshV - 0.5f) * quadH;
+
+                float relZ = (hip3D != null && i < hip3D.Length) ? hip3D[i].z * 0.35f : 0f;
+                float jointDepth = Mathf.Clamp(BaseOverlayDepthMeters + relZ, minDepth, maxDepth);
+                float rayScale = jointDepth / quadDist;
+
+                Vector3 camLocalPos = new Vector3(xOnQuad * rayScale, yOnQuad * rayScale, jointDepth);
+                visualWorldLandmarks[i] = attachedCamera.transform.TransformPoint(camLocalPos);
+            }
+
+            hasValidVisualOverlay = true;
+            return new PoseFrame
+            {
+                isDetected = true,
+                landmarks = visualWorldLandmarks,
+                visibility = metricPose.visibility,
+                timestamp = metricPose.timestamp,
+                inferenceTimeMs = metricPose.inferenceTimeMs,
+                usedGpu = metricPose.usedGpu
+            };
         }
 
         private void HandleIncomingPose(PoseFrame userPose)
         {
-            bool workoutActive = uiManager == null || uiManager.IsWorkoutActive;
-            if (!workoutActive)
+            bool inWorkoutScreen = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
+            if (!inWorkoutScreen)
                 return;
 
             SyncGhostAnimatorIfChanged();
 
+            // Project visual 3D skeleton directly onto the user's real body in the camera video
             if (skeletonVisualizer != null)
             {
-                skeletonVisualizer.UpdatePose(userPose);
+                PoseFrame visualPose = BuildCameraAlignedVisualPose(in userPose);
+                skeletonVisualizer.UpdatePose(visualPose);
             }
 
-            if (evaluator != null)
+            // Evaluate reps and posture feedback on pure 3D metric landmarks ONLY while the set is actively running
+            bool workoutActive = uiManager == null || uiManager.IsWorkoutActive;
+            if (workoutActive && evaluator != null)
             {
                 evaluator.EvaluatePose(userPose);
             }
@@ -410,9 +637,31 @@ namespace RehabTrainer.Math
                 ghostController.ApplyFeedback(feedback);
             }
 
+            if (skeletonVisualizer != null)
+            {
+                skeletonVisualizer.ApplyFeedback(feedback);
+            }
+
             if (correctionArrow != null)
             {
-                correctionArrow.ApplyFeedback(feedback);
+                if (uiManager != null && uiManager.IsGuideModalOpen)
+                {
+                    correctionArrow.HideArrow();
+                }
+                else if (hasValidVisualOverlay && feedback.hasError)
+                {
+                    ExerciseFeedback visualFeedback = feedback;
+                    visualFeedback.errorWorldPos = visualWorldLandmarks[(int)feedback.errorJoint];
+                    if (attachedCamera != null)
+                    {
+                        visualFeedback.correctionDir = attachedCamera.transform.TransformDirection(feedback.correctionDir);
+                    }
+                    correctionArrow.ApplyFeedback(visualFeedback);
+                }
+                else
+                {
+                    correctionArrow.ApplyFeedback(feedback);
+                }
             }
         }
 
@@ -421,6 +670,11 @@ namespace RehabTrainer.Math
             evaluator?.SetExercise(exercise);
             float startTime = evaluator != null ? evaluator.GhostStartNormalizedTime : 0f;
             ForceGhostToExerciseState(exercise, startTime);
+
+            if (usingLiveAI && aiPipeline != null && aiPipeline.CameraProvider != null)
+            {
+                aiPipeline.CameraProvider.EnsureRunning();
+            }
         }
 
         private void HandleSetStarted(int setIndex, int totalSets)
@@ -560,11 +814,11 @@ namespace RehabTrainer.Math
 
         private void OnGUI()
         {
-            if (!showBenchmarkReadout || !usingLiveAI || aiPipeline == null)
+            if (!showBenchmarkReadout)
                 return;
 
-            bool workoutActive = uiManager == null || uiManager.IsWorkoutActive;
-            if (!workoutActive)
+            bool inWorkoutScreen = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
+            if (!inWorkoutScreen)
                 return;
 
             float uiScale = Mathf.Clamp(Screen.width / 420f, 1f, 4f);
@@ -572,16 +826,30 @@ namespace RehabTrainer.Math
             {
                 benchmarkLabelStyle = new GUIStyle(GUI.skin.box)
                 {
+                    fontSize = 24,
                     alignment = TextAnchor.MiddleLeft,
                     normal = { textColor = Color.white }
                 };
             }
             benchmarkLabelStyle.fontSize = Mathf.RoundToInt(12f * uiScale);
 
-            string backend = aiPipeline.ActiveBackendIsGpu ? "GPU" : "CPU";
-            string text = $" AI ({backend}): {aiPipeline.SmoothedInferenceMs:F1} ms | {aiPipeline.SmoothedFps:F0} FPS";
+            string text;
+            if (usingLiveAI && aiPipeline != null)
+            {
+                string backend = aiPipeline.ActiveBackendIsGpu ? "GPU" : "CPU";
+                CameraFrameProvider cam = aiPipeline.CameraProvider;
+                string camStatus = (cam != null && !cam.IsReady)
+                    ? $" | CAM: {cam.ActiveCameraName}"
+                    : string.Empty;
+                text = $" AI ({backend}): {aiPipeline.SmoothedInferenceMs:F1}ms | {aiPipeline.SmoothedFps:F0}FPS{camStatus}";
+            }
+            else
+            {
+                text = $" MODE: MOCK (aiPipeline={(aiPipeline == null ? "NULL" : "OFF")})";
+            }
+
             float margin = 10f * uiScale;
-            float boxW = 195f * uiScale;
+            float boxW = Mathf.Min(Screen.width - margin * 2f, 220f * uiScale);
             float boxH = 24f * uiScale;
             Rect rect = new Rect(margin, Screen.height * 0.215f, boxW, boxH);
             GUI.Box(rect, text, benchmarkLabelStyle);

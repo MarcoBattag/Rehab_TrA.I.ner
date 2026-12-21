@@ -49,7 +49,7 @@ namespace RehabTrainer.AR_UI
         private float _currentErrorWeight;
         private float _targetErrorWeight;
         private Vector3 _targetErrorPos;
-        private bool _userVisibilitySetting = true;
+        private bool _userVisibilitySetting = false;
         private bool _isInWorkoutScreen;
         private bool _isPlaying;
         private bool _isGuidePreviewActive;
@@ -379,11 +379,24 @@ namespace RehabTrainer.AR_UI
             bool visible = ShouldShowAvatar();
             bool isMale = CurrentGender == AvatarGender.Male;
 
+            bool maleWasActive = maleAvatarRoot != null && maleAvatarRoot.activeSelf;
+            bool femaleWasActive = femaleAvatarRoot != null && femaleAvatarRoot.activeSelf;
+
+            bool showMale = visible && isMale;
+            bool showFemale = visible && !isMale;
+
             if (maleAvatarRoot != null)
-                maleAvatarRoot.SetActive(visible && isMale);
+                maleAvatarRoot.SetActive(showMale);
 
             if (femaleAvatarRoot != null)
-                femaleAvatarRoot.SetActive(visible && !isMale);
+                femaleAvatarRoot.SetActive(showFemale);
+
+            bool newlyActivated = (showMale && !maleWasActive) || (showFemale && !femaleWasActive);
+            if (newlyActivated && ActiveAnimator != null)
+            {
+                SetExercise(CurrentExercise);
+                ActiveAnimator.speed = _isPlaying ? defaultPlaybackSpeed : 0f;
+            }
         }
 
         private static bool HasIntParameter(Animator animator, int paramHash)

@@ -217,7 +217,7 @@ namespace RehabTrainer.Math
         }
 
         /// <summary>
-        /// Provides biomechanically tuned presets (relevant joints + FSM thresholds + full smooth phase range)
+        /// Provides biomechanically tuned presets (relevant joints + FSM thresholds + full smooth phase range + clip timing)
         /// for all 6 exercises when no custom ScriptableObject asset is assigned.
         /// </summary>
         public static ExerciseRuntimeSettings CreateDefaultSettings(ExerciseType type)
@@ -228,14 +228,14 @@ namespace RehabTrainer.Math
                     return new ExerciseRuntimeSettings(
                         ExerciseType.PushUp,
                         PoseLandmark.LeftShoulder, PoseLandmark.LeftElbow, PoseLandmark.LeftWrist,
-                        startThresholdDeg: 150f, peakThresholdDeg: 105f, minValidMatchPercent: 75f,
+                        startThresholdDeg: 145f, peakThresholdDeg: 112f, minValidMatchPercent: 75f,
                         isHoldExercise: false, invertDirection: false,
-                        jointDeviationToleranceMm: 130f, maxDeviationMm: 260f, maxAngleErrorDeg: 50f,
+                        jointDeviationToleranceMm: 165f, maxDeviationMm: 280f, maxAngleErrorDeg: 48f,
                         new[]
                         {
-                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftElbow, PoseLandmark.LeftWrist, 20f, 95f, "Piega meglio il gomito sinistro!"),
-                            new AngleRule(PoseLandmark.RightShoulder, PoseLandmark.RightElbow, PoseLandmark.RightWrist, 20f, 95f, "Piega meglio il gomito destro!"),
-                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftAnkle, 18f, 175f, "Mantieni la schiena dritta!")
+                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftElbow, PoseLandmark.LeftWrist, 22f, 95f, "Mantieni i gomiti simmetrici nella spinta!"),
+                            new AngleRule(PoseLandmark.RightShoulder, PoseLandmark.RightElbow, PoseLandmark.RightWrist, 22f, 95f, "Mantieni i gomiti simmetrici nella spinta!"),
+                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftAnkle, 18f, 175f, "Mantieni la schiena dritta e il bacino allineato!")
                         },
                         new[]
                         {
@@ -246,15 +246,16 @@ namespace RehabTrainer.Math
                             PoseLandmark.LeftAnkle, PoseLandmark.RightAnkle
                         },
                         phaseStartAngleDeg: 168f, phasePeakAngleDeg: 80f,
-                        ghostStartNormalizedTime: 0.5f, ghostPeakNormalizedTime: 0.0f);
+                        ghostStartNormalizedTime: 0.5f, ghostPeakNormalizedTime: 0.0f,
+                        isBilateral: true);
 
                 case ExerciseType.Plank:
                     return new ExerciseRuntimeSettings(
                         ExerciseType.Plank,
                         PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftAnkle,
-                        startThresholdDeg: 165f, peakThresholdDeg: 165f, minValidMatchPercent: 75f,
+                        startThresholdDeg: 160f, peakThresholdDeg: 160f, minValidMatchPercent: 75f,
                         isHoldExercise: true, invertDirection: false,
-                        jointDeviationToleranceMm: 120f, maxDeviationMm: 240f, maxAngleErrorDeg: 40f,
+                        jointDeviationToleranceMm: 150f, maxDeviationMm: 260f, maxAngleErrorDeg: 38f,
                         new[]
                         {
                             new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftAnkle, 18f, 175f, "Allinea il bacino con spalle e caviglie!"),
@@ -268,19 +269,21 @@ namespace RehabTrainer.Math
                             PoseLandmark.LeftKnee, PoseLandmark.RightKnee,
                             PoseLandmark.LeftAnkle, PoseLandmark.RightAnkle
                         },
-                        phaseStartAngleDeg: 165f, phasePeakAngleDeg: 165f);
+                        phaseStartAngleDeg: 165f, phasePeakAngleDeg: 165f,
+                        ghostStartNormalizedTime: 0f, ghostPeakNormalizedTime: 0f,
+                        isBilateral: true);
 
                 case ExerciseType.Situps:
                     return new ExerciseRuntimeSettings(
                         ExerciseType.Situps,
                         PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftKnee,
-                        startThresholdDeg: 130f, peakThresholdDeg: 80f, minValidMatchPercent: 75f,
+                        startThresholdDeg: 132f, peakThresholdDeg: 80f, minValidMatchPercent: 75f,
                         isHoldExercise: false, invertDirection: false,
-                        jointDeviationToleranceMm: 135f, maxDeviationMm: 260f, maxAngleErrorDeg: 50f,
+                        jointDeviationToleranceMm: 170f, maxDeviationMm: 290f, maxAngleErrorDeg: 48f,
                         new[]
                         {
-                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftKnee, 20f, 75f, "Chiudi di più il busto verso le ginocchia!"),
-                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 22f, 90f, "Mantieni le ginocchia piegate!")
+                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftKnee, 22f, 75f, "Controlla la flessione del busto!"),
+                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 24f, 90f, "Mantieni le ginocchia stabili e piegate!")
                         },
                         new[]
                         {
@@ -289,19 +292,21 @@ namespace RehabTrainer.Math
                             PoseLandmark.LeftKnee, PoseLandmark.RightKnee,
                             PoseLandmark.LeftAnkle, PoseLandmark.RightAnkle
                         },
-                        phaseStartAngleDeg: 145f, phasePeakAngleDeg: 65f);
+                        phaseStartAngleDeg: 145f, phasePeakAngleDeg: 65f,
+                        ghostStartNormalizedTime: 0f, ghostPeakNormalizedTime: 0.5f,
+                        isBilateral: true);
 
                 case ExerciseType.KettlebellSwing:
                     return new ExerciseRuntimeSettings(
                         ExerciseType.KettlebellSwing,
                         PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftKnee,
-                        startThresholdDeg: 125f, peakThresholdDeg: 160f, minValidMatchPercent: 75f,
+                        startThresholdDeg: 128f, peakThresholdDeg: 160f, minValidMatchPercent: 75f,
                         isHoldExercise: false, invertDirection: true,
-                        jointDeviationToleranceMm: 140f, maxDeviationMm: 270f, maxAngleErrorDeg: 50f,
+                        jointDeviationToleranceMm: 175f, maxDeviationMm: 290f, maxAngleErrorDeg: 48f,
                         new[]
                         {
-                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftKnee, 20f, 168f, "Estendi completamente l'anca nello swing!"),
-                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 20f, 165f, "Controlla la flessione delle ginocchia!")
+                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftKnee, 22f, 170f, "Guida lo swing con l'estensione delle anche!"),
+                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 22f, 165f, "Controlla la flessione delle ginocchia!")
                         },
                         new[]
                         {
@@ -311,36 +316,40 @@ namespace RehabTrainer.Math
                             PoseLandmark.LeftKnee, PoseLandmark.RightKnee,
                             PoseLandmark.LeftAnkle, PoseLandmark.RightAnkle
                         },
-                        phaseStartAngleDeg: 110f, phasePeakAngleDeg: 172f);
+                        phaseStartAngleDeg: 110f, phasePeakAngleDeg: 172f,
+                        ghostStartNormalizedTime: 0f, ghostPeakNormalizedTime: 0.5f,
+                        isBilateral: true);
 
                 case ExerciseType.Snatch:
                     return new ExerciseRuntimeSettings(
                         ExerciseType.Snatch,
                         PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle,
-                        startThresholdDeg: 155f, peakThresholdDeg: 120f, minValidMatchPercent: 75f,
+                        startThresholdDeg: 152f, peakThresholdDeg: 118f, minValidMatchPercent: 75f,
                         isHoldExercise: false, invertDirection: false,
-                        jointDeviationToleranceMm: 145f, maxDeviationMm: 280f, maxAngleErrorDeg: 55f,
+                        jointDeviationToleranceMm: 180f, maxDeviationMm: 300f, maxAngleErrorDeg: 50f,
                         new[]
                         {
-                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 22f, 110f, "Controlla la posizione del ginocchio!"),
-                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftElbow, PoseLandmark.LeftWrist, 22f, 170f, "Estendi bene il braccio in alto!")
+                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 22f, 105f, "Controlla l'allineamento delle ginocchia!"),
+                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftElbow, PoseLandmark.LeftWrist, 24f, 170f, "Estendi bene il braccio in alto!")
                         },
                         PoseMathUtils.DefaultTrackedJoints,
-                        phaseStartAngleDeg: 170f, phasePeakAngleDeg: 85f);
+                        phaseStartAngleDeg: 170f, phasePeakAngleDeg: 85f,
+                        ghostStartNormalizedTime: 0f, ghostPeakNormalizedTime: 0.5f,
+                        isBilateral: true);
 
                 case ExerciseType.AirSquat:
                 default:
                     return new ExerciseRuntimeSettings(
                         ExerciseType.AirSquat,
                         PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle,
-                        startThresholdDeg: 155f, peakThresholdDeg: 125f, minValidMatchPercent: 75f,
+                        startThresholdDeg: 152f, peakThresholdDeg: 122f, minValidMatchPercent: 75f,
                         isHoldExercise: false, invertDirection: false,
-                        jointDeviationToleranceMm: 145f, maxDeviationMm: 280f, maxAngleErrorDeg: 55f,
+                        jointDeviationToleranceMm: 165f, maxDeviationMm: 280f, maxAngleErrorDeg: 50f,
                         new[]
                         {
-                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 22f, 105f, "Ginocchio sinistro fuori allineamento!"),
-                            new AngleRule(PoseLandmark.RightHip, PoseLandmark.RightKnee, PoseLandmark.RightAnkle, 22f, 105f, "Ginocchio destro fuori allineamento!"),
-                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftKnee, 25f, 105f, "Controlla l'inclinazione della schiena!")
+                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 22f, 100f, "Mantieni le ginocchia simmetriche nella discesa!"),
+                            new AngleRule(PoseLandmark.RightHip, PoseLandmark.RightKnee, PoseLandmark.RightAnkle, 22f, 100f, "Mantieni le ginocchia simmetriche nella discesa!"),
+                            new AngleRule(PoseLandmark.LeftShoulder, PoseLandmark.LeftHip, PoseLandmark.LeftKnee, 24f, 100f, "Controlla l'inclinazione della schiena!")
                         },
                         new[]
                         {
@@ -349,7 +358,9 @@ namespace RehabTrainer.Math
                             PoseLandmark.LeftKnee, PoseLandmark.RightKnee,
                             PoseLandmark.LeftAnkle, PoseLandmark.RightAnkle
                         },
-                        phaseStartAngleDeg: 170f, phasePeakAngleDeg: 80f);
+                        phaseStartAngleDeg: 170f, phasePeakAngleDeg: 80f,
+                        ghostStartNormalizedTime: 0f, ghostPeakNormalizedTime: 0.5f,
+                        isBilateral: true);
             }
         }
     }

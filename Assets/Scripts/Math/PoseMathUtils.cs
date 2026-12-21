@@ -100,6 +100,176 @@ namespace RehabTrainer.Math
         }
 
         /// <summary>
+        /// Returns the contralateral (Left &lt;-&gt; Right) landmark for bilateral joint evaluation.
+        /// </summary>
+        public static PoseLandmark GetMirroredLandmark(PoseLandmark landmark)
+        {
+            switch (landmark)
+            {
+                case PoseLandmark.LeftShoulder:  return PoseLandmark.RightShoulder;
+                case PoseLandmark.RightShoulder: return PoseLandmark.LeftShoulder;
+                case PoseLandmark.LeftElbow:     return PoseLandmark.RightElbow;
+                case PoseLandmark.RightElbow:    return PoseLandmark.LeftElbow;
+                case PoseLandmark.LeftWrist:     return PoseLandmark.RightWrist;
+                case PoseLandmark.RightWrist:    return PoseLandmark.LeftWrist;
+                case PoseLandmark.LeftHip:       return PoseLandmark.RightHip;
+                case PoseLandmark.RightHip:      return PoseLandmark.LeftHip;
+                case PoseLandmark.LeftKnee:      return PoseLandmark.RightKnee;
+                case PoseLandmark.RightKnee:     return PoseLandmark.LeftKnee;
+                case PoseLandmark.LeftAnkle:     return PoseLandmark.RightAnkle;
+                case PoseLandmark.RightAnkle:    return PoseLandmark.LeftAnkle;
+                case PoseLandmark.LeftHeel:      return PoseLandmark.RightHeel;
+                case PoseLandmark.RightHeel:     return PoseLandmark.LeftHeel;
+                case PoseLandmark.LeftFootIndex: return PoseLandmark.RightFootIndex;
+                case PoseLandmark.RightFootIndex:return PoseLandmark.LeftFootIndex;
+                default:                         return landmark;
+            }
+        }
+
+        /// <summary>
+        /// Computes the primary joint angle bilaterally using confidence-weighted fusion (w = vis^4):
+        /// - Frontal views (both ~0.95): smooth 50/50 bilateral average
+        /// - Profile views (e.g. Right 0.95 vs occluded Left 0.55): automatically emphasizes camera-facing side (~90%)
+        /// - Unilateral exercises (isBilateral = false): evaluates only the specified primary side.
+        /// Includes a 0.35 soft fallback so brief profile self-occlusion never drops FSM state.
+        /// </summary>
+        public static bool TryCalculateBilateralPrimaryAngle(
+            in PoseFrame frame,
+            PoseLandmark a,
+            PoseLandmark b,
+            PoseLandmark c,
+            out float angleDeg,
+            float minVisibility = 0.5f,
+            bool isBilateral = true)
+        {
+            angleDeg = 0f;
+            bool hasPrimary = TryCalculateJointAngleWithConfidence(
+                in frame, a, b, c, out float primaryDeg, out float primaryConf, minVisibility);
+
+            if (!isBilateral)
+            {
+                if (hasPrimary)
+                {
+                    angleDeg = primaryDeg;
+                    return true;
+                }
+                float softVis = Mathf.Min(minVisibility, 0.35f);
+                return TryCalculateJointAngle(in frame, a, b, c, out angleDeg, softVis);
+            }
+
+            PoseLandmark ma = GetMirroredLandmark(a);
+            PoseLandmark mb = GetMirroredLandmark(b);
+            PoseLandmark mc = GetMirroredLandmark(c);
+            bool isDistinctMirror = (ma != a || mb != b || mc != c);
+            float mirrorDeg = 0f;
+            float mirrorConf = 0f;
+            bool hasMirror = isDistinctMirror &&
+                             TryCalculateJointAngleWithConfidence(
+                                 in frame, ma, mb, mc, out mirrorDeg, out mirrorConf, minVisibility);
+
+            if (hasPrimary && hasMirror)
+            {
+                float w1 = primaryConf * primaryConf * primaryConf * primaryConf;
+                float w2 = mirrorConf * mirrorConf * mirrorConf * mirrorConf;
+                float denom = w1 + w2;
+                angleDeg = denom > 1e-6f
+                    ? (w1 * primaryDeg + w2 * mirrorDeg) / denom
+                    : (primaryDeg + mirrorDeg) * 0.5f;
+                return true;
+            }
+            if (hasPrimary)
+            {
+                angleDeg = primaryDeg;
+                return true;
+            }
+            if (hasMirror)
+            {
+                angleDeg = mirrorDeg;
+                return true;
+            }
+
+            // Soft fallback at slightly lower visibility (0.35) so brief profile self-occlusion doesn't drop FSM state
+            float fallbackVis = Mathf.Min(minVisibility, 0.35f);
+            if (TryCalculateJointAngle(in frame, a, b, c, out angleDeg, fallbackVis))
+                return true;
+            if (isDistinctMirror && TryCalculateJointAngle(in frame, ma, mb, mc, out angleDeg, fallbackVis))
+                return true;
+
+            angleDeg = 0f;
+            return false;
+        }
+
+        /// <summary>
+        /// Detects frontal-plane knee valgus (inward knee collapse relative to ankle stance width)
+        /// during lower-body exercises such as Air Squat.
+        /// </summary>
+        public static bool TryDetectKneeValgus(
+            in PoseFrame frame,
+            float currentKneeAngleDeg,
+            out PoseLandmark worseKnee,
+            out Vector3 outwardCorrectionDir,
+            float minVisibility = 0.5f)
+        {
+            worseKnee = PoseLandmark.LeftKnee;
+            outwardCorrectionDir = Vector3.zero;
+
+            // Only evaluate valgus while knees are actively flexed and user is viewed mostly frontally
+            if (!frame.IsValid || currentKneeAngleDeg > 148f)
+                return false;
+
+            if (frame.GetVisibility(PoseLandmark.LeftHip) < minVisibility ||
+                frame.GetVisibility(PoseLandmark.RightHip) < minVisibility ||
+                frame.GetVisibility(PoseLandmark.LeftKnee) < minVisibility ||
+                frame.GetVisibility(PoseLandmark.RightKnee) < minVisibility ||
+                frame.GetVisibility(PoseLandmark.LeftAnkle) < minVisibility ||
+                frame.GetVisibility(PoseLandmark.RightAnkle) < minVisibility)
+            {
+                return false;
+            }
+
+            Vector3 lHip = frame.GetLandmark(PoseLandmark.LeftHip);
+            Vector3 rHip = frame.GetLandmark(PoseLandmark.RightHip);
+            Vector3 lateralAxis = Vector3.ProjectOnPlane(lHip - rHip, Vector3.up);
+            float hipWidth = lateralAxis.magnitude;
+
+            // Skip valgus check when user stands sideways in profile (projected hip width is small)
+            if (hipWidth < 0.14f)
+                return false;
+
+            Vector3 latDir = lateralAxis / hipWidth; // points from Right side toward Left side
+
+            Vector3 lKnee = frame.GetLandmark(PoseLandmark.LeftKnee);
+            Vector3 rKnee = frame.GetLandmark(PoseLandmark.RightKnee);
+            Vector3 lAnkle = frame.GetLandmark(PoseLandmark.LeftAnkle);
+            Vector3 rAnkle = frame.GetLandmark(PoseLandmark.RightAnkle);
+
+            float ankleSpan = Mathf.Abs(Vector3.Dot(lAnkle - rAnkle, latDir));
+            float kneeSpan = Mathf.Abs(Vector3.Dot(lKnee - rKnee, latDir));
+
+            if (ankleSpan < 0.14f || kneeSpan >= ankleSpan * 0.72f)
+                return false;
+
+            // Identify which knee collapsed further inward relative to its ipsilateral hip-ankle line
+            Vector3 lMid = (lHip + lAnkle) * 0.5f;
+            Vector3 rMid = (rHip + rAnkle) * 0.5f;
+            float lInward = Vector3.Dot(lMid - lKnee, latDir);  // >0 means LeftKnee moved toward midline
+            float rInward = Vector3.Dot(rKnee - rMid, latDir);  // >0 means RightKnee moved toward midline
+
+            if (lInward >= rInward)
+            {
+                worseKnee = PoseLandmark.LeftKnee;
+                outwardCorrectionDir = latDir;
+            }
+            else
+            {
+                worseKnee = PoseLandmark.RightKnee;
+                outwardCorrectionDir = -latDir;
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Computes the midpoint between LeftHip and RightHip (pelvis center) for translation-invariant comparison.
         /// </summary>
         public static bool TryGetMidHip(in PoseFrame frame, out Vector3 midHip, float minVisibility = 0.5f)
@@ -329,8 +499,8 @@ namespace RehabTrainer.Math
 
             float spatialScore = 1f - Mathf.Clamp01(meanDeviationMm / Mathf.Max(1f, maxDeviationMm));
 
-            // Weighted blend: 60% angular biomechanics + 40% 3D spatial overlap with ghost
-            float combined = (angleScore * 0.6f) + (spatialScore * 0.4f);
+            // Weighted blend: 70% angular biomechanics + 30% canonical 3D phase trajectory
+            float combined = (angleScore * 0.70f) + (spatialScore * 0.30f);
             return Mathf.Clamp(combined * 100f, 0f, 100f);
         }
     }
