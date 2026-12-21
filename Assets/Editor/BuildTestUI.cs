@@ -1066,14 +1066,13 @@ namespace RehabTrainer.Editor
             repValRt.anchoredPosition = new Vector2(0f, 22f);
             repValRt.sizeDelta = new Vector2(380f, 115f);
 
-            // --- Rotate Avatar 90° Pill Button (top-right below TopBar) ---
-            rotateAvatarButton = CreatePillButton("RotateAvatarButton", panel.transform, "Ruota 90°", 28, SoftPillStart, SoftPillEnd, ColorDarkText, sprites.pill, new Vector2(225f, 76f));
+            // --- Orientation Toggle Pill Button (Portrait / Landscape during Workout) ---
+            rotateAvatarButton = CreatePillButton("RotateAvatarButton", panel.transform, "Orizzontale", 28, SoftPillStart, SoftPillEnd, ColorDarkText, sprites.pill, new Vector2(235f, 76f));
             RectTransform rotRt = rotateAvatarButton.GetComponent<RectTransform>();
             rotRt.anchorMin = new Vector2(1f, 1f);
             rotRt.anchorMax = new Vector2(1f, 1f);
             rotRt.pivot = new Vector2(1f, 1f);
             rotRt.anchoredPosition = new Vector2(-36f, -230f);
-            rotateAvatarButton.gameObject.SetActive(false); // Shown only when user enables live Ghost Avatar in Settings
 
             // --- Correction Banner (Pill) ---
             correctionBanner = CreateUIObject("CorrectionBanner", panel.transform);
@@ -1154,9 +1153,9 @@ namespace RehabTrainer.Editor
             readySummaryText = CreateTMPText("ReadySummaryText", readyCard.transform, "3 serie × 10 reps  •  Riposo 30s", 32, FontStyles.Bold, ColorTealAccent, TextAlignmentOptions.Center);
             SetTopCenterRect(readySummaryText.rectTransform, -135f, 760f, 48f);
 
-            TMP_Text readyHint = CreateTMPText("ReadyHint", readyCard.transform, "Posizionati nell'inquadratura e premi il pulsante per avviare il conto alla rovescia di 5 secondi.", 28, FontStyles.Normal, ColorMutedText, TextAlignmentOptions.Center);
+            TMP_Text readyHint = CreateTMPText("ReadyHint", readyCard.transform, "Posizionati nell'inquadratura e premi il pulsante per avviare il conto alla rovescia di 5 secondi.", 27, FontStyles.Normal, ColorMutedText, TextAlignmentOptions.Center);
             readyHint.textWrappingMode = TextWrappingModes.Normal;
-            SetTopCenterRect(readyHint.rectTransform, -200f, 740f, 92f);
+            SetTopCenterRect(readyHint.rectTransform, -195f, 740f, 140f);
 
             startCountdownBtn = CreatePillButton("StartCountdownButton", readyCard.transform, "INIZIA (5s)", 40, MintStart, MintEnd, Color.white, sprites.pill, new Vector2(540f, 128f));
             RectTransform scRt = startCountdownBtn.GetComponent<RectTransform>();

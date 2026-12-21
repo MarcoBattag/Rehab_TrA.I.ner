@@ -378,12 +378,33 @@ namespace RehabTrainer.AR_UI
         private readonly List<WorkoutSessionRecord> _sessionHistory = new List<WorkoutSessionRecord>();
         private readonly List<GameObject> _spawnedResultCards = new List<GameObject>();
 
+        // Responsive Landscape Workout Mode (only active inside UIState.Workout)
+        private CanvasScaler _rootCanvasScaler;
+        private TMP_Text _orientationButtonLabel;
+        private TMP_Text _readyHintText;
+        private RectTransform _readyCardRt;
+        private RectTransform _topBarRt;
+        private RectTransform _repCardRt;
+        private RectTransform _matchCardRt;
+        private RectTransform _bannerRt;
+        private RectTransform _orientBtnRt;
+        private RectTransform _readyOverlayRt;
+        private RectTransform _countdownOverlayRt;
+        private RectTransform _restOverlayRt;
+        private bool _isLandscapeWorkout;
+        private bool _appliedLandscapeLayout;
+
+        public bool IsLandscapeWorkout => _isLandscapeWorkout;
+
         private void Awake()
         {
             Application.targetFrameRate = 60;
+            Screen.orientation = ScreenOrientation.Portrait;
             _targetBarColor = greenColor;
             if (animationFX == null)
                 animationFX = GetComponent<UIAnimationFX>() ?? gameObject.AddComponent<UIAnimationFX>();
+
+            CacheResponsiveWorkoutRefs();
 
             UserProfile = UserProfileStore.Load();
             LoadSettings();
@@ -413,6 +434,12 @@ namespace RehabTrainer.AR_UI
 
         private void Update()
         {
+            bool shouldUseLandscapeLayout = (CurrentState == UIState.Workout) && (_isLandscapeWorkout || Screen.width > Screen.height);
+            if (shouldUseLandscapeLayout != _appliedLandscapeLayout)
+            {
+                ApplyResponsiveWorkoutLayout(shouldUseLandscapeLayout);
+            }
+
             if (CurrentState != UIState.Workout || _isPausedByGuide)
                 return;
 
@@ -512,7 +539,7 @@ namespace RehabTrainer.AR_UI
             if (startCountdownButton != null) startCountdownButton.onClick.AddListener(BeginStartCountdown);
             if (skipRestButton != null) skipRestButton.onClick.AddListener(SkipRest);
             if (endWorkoutButton != null) endWorkoutButton.onClick.AddListener(EndWorkout);
-            if (rotateAvatarButton != null) rotateAvatarButton.onClick.AddListener(RequestRotateAvatar);
+            if (rotateAvatarButton != null) rotateAvatarButton.onClick.AddListener(ToggleWorkoutOrientation);
 
             // Summary controls
             if (summaryPainSlider != null) summaryPainSlider.onValueChanged.AddListener(HandlePainSliderChanged);
@@ -1237,16 +1264,15 @@ namespace RehabTrainer.AR_UI
             if (matchPercentText != null)
                 matchPercentText.text = "100%";
 
-            if (readySummaryText != null)
-            {
-                readySummaryText.text = _isCircuitMode
-                    ? $"Circuito: {_circuitRounds} serie × {_circuitItems.Count} esercizi  •  Riposo {_circuitRestBetweenExercises}s / {_circuitRestBetweenRounds}s"
-                    : $"{TargetSets} serie × {TargetRepsPerSet} reps  •  Riposo {RestDurationSeconds}s";
-            }
+            RefreshReadyOverlayText();
 
             SetCorrectionBanner(false, string.Empty);
             if (rotateAvatarButton != null)
-                rotateAvatarButton.gameObject.SetActive(ShowGhostAvatarEnabled);
+            {
+                rotateAvatarButton.gameObject.SetActive(true);
+                EnsureOrientationButtonClickable();
+                UpdateOrientationButtonLabel();
+            }
             SetState(UIState.Workout);
             SetWorkoutPhase(WorkoutPhase.Ready);
 
@@ -1508,6 +1534,220 @@ namespace RehabTrainer.AR_UI
 
         public void RequestRotateAvatar() => OnRotateAvatarRequested?.Invoke();
         public void RequestRepositionAvatar() => OnRepositionAvatarRequested?.Invoke();
+
+        /// <summary>
+        /// Returns true for floor / side-profile exercises where Landscape orientation gives better body framing.
+        /// </summary>
+        public static bool IsLandscapeRecommended(ExerciseType exercise)
+        {
+            return exercise == ExerciseType.PushUp
+                || exercise == ExerciseType.Plank
+                || exercise == ExerciseType.Situps;
+        }
+
+        /// <summary>
+        /// Toggles Portrait / Landscape screen orientation during active workout sessions only.
+        /// </summary>
+        public void ToggleWorkoutOrientation()
+        {
+            if (CurrentState != UIState.Workout)
+                return;
+
+            SetWorkoutLandscapeMode(!_isLandscapeWorkout);
+        }
+
+        private void SetWorkoutLandscapeMode(bool landscape)
+        {
+            _isLandscapeWorkout = landscape;
+            Screen.orientation = landscape ? ScreenOrientation.LandscapeLeft : ScreenOrientation.Portrait;
+            UpdateOrientationButtonLabel();
+            RefreshReadyOverlayText();
+            ApplyResponsiveWorkoutLayout(landscape);
+        }
+
+        private void UpdateOrientationButtonLabel()
+        {
+            if (_orientationButtonLabel != null)
+            {
+                _orientationButtonLabel.text = _isLandscapeWorkout ? "Verticale" : "Orizzontale";
+            }
+        }
+
+        private void RefreshReadyOverlayText()
+        {
+            if (readySummaryText != null)
+            {
+                readySummaryText.text = _isCircuitMode
+                    ? $"Circuito: {_circuitRounds} serie × {_circuitItems.Count} esercizi  •  Riposo {_circuitRestBetweenExercises}s / {_circuitRestBetweenRounds}s"
+                    : $"{TargetSets} serie × {TargetRepsPerSet} reps  •  Riposo {RestDurationSeconds}s";
+            }
+
+            if (_readyHintText != null)
+            {
+                if (IsLandscapeRecommended(CurrentExercise))
+                {
+                    if (_isLandscapeWorkout)
+                    {
+                        _readyHintText.text =
+                            "Posizionati di profilo davanti alla fotocamera e premi INIZIA.\n" +
+                            "<color=#1E9E6E><b>Modalità Orizzontale attiva:</b> inquadratura ottimale di profilo!</color>";
+                    }
+                    else
+                    {
+                        _readyHintText.text =
+                            "Posizionati di profilo davanti alla fotocamera e premi INIZIA.\n" +
+                            "<color=#0E7C6B><b>Consiglio:</b> per questo esercizio è consigliabile la modalità Orizzontale (premi \"Orizzontale\" in alto a destra).</color>";
+                    }
+
+                    if (_readyCardRt != null) _readyCardRt.sizeDelta = new Vector2(840f, 565f);
+                    _readyHintText.rectTransform.sizeDelta = new Vector2(740f, 150f);
+                }
+                else
+                {
+                    _readyHintText.text = "Posizionati nell'inquadratura e premi il pulsante per avviare il conto alla rovescia di 5 secondi.";
+                    if (_readyCardRt != null) _readyCardRt.sizeDelta = new Vector2(840f, 500f);
+                    _readyHintText.rectTransform.sizeDelta = new Vector2(740f, 92f);
+                }
+            }
+        }
+
+        private void CacheResponsiveWorkoutRefs()
+        {
+            _rootCanvasScaler = GetComponent<CanvasScaler>() ?? GetComponentInParent<CanvasScaler>();
+
+            if (rotateAvatarButton != null)
+            {
+                _orientBtnRt = rotateAvatarButton.GetComponent<RectTransform>();
+                _orientationButtonLabel = rotateAvatarButton.GetComponentInChildren<TMP_Text>(true);
+                UpdateOrientationButtonLabel();
+            }
+
+            if (workoutPanel != null)
+            {
+                Transform tTop = workoutPanel.transform.Find("TopBar");
+                if (tTop != null) _topBarRt = tTop.GetComponent<RectTransform>();
+
+                Transform tRep = workoutPanel.transform.Find("RepCounterCard");
+                if (tRep != null) _repCardRt = tRep.GetComponent<RectTransform>();
+
+                Transform tMatch = workoutPanel.transform.Find("MatchBarCard");
+                if (tMatch != null) _matchCardRt = tMatch.GetComponent<RectTransform>();
+            }
+
+            if (correctionBanner != null) _bannerRt = correctionBanner.GetComponent<RectTransform>();
+            if (readyOverlay != null)
+            {
+                _readyOverlayRt = readyOverlay.GetComponent<RectTransform>();
+                Transform readyCard = readyOverlay.transform.Find("ReadyCard");
+                if (readyCard != null)
+                {
+                    _readyCardRt = readyCard.GetComponent<RectTransform>();
+                    Transform hint = readyCard.Find("ReadyHint");
+                    if (hint != null) _readyHintText = hint.GetComponent<TMP_Text>();
+                }
+            }
+            if (countdownOverlay != null) _countdownOverlayRt = countdownOverlay.GetComponent<RectTransform>();
+            if (restOverlay != null) _restOverlayRt = restOverlay.GetComponent<RectTransform>();
+
+            EnsureOrientationButtonClickable();
+        }
+
+        private void EnsureOrientationButtonClickable()
+        {
+            if (rotateAvatarButton == null || workoutPanel == null)
+                return;
+
+            // Keep Orientation button above Ready / Countdown / Rest overlays, and below the '?' Guide Modal
+            Transform guideRoot = guideModal != null ? guideModal.transform : null;
+            if (guideRoot != null && guideRoot.parent == workoutPanel.transform)
+            {
+                int guideIdx = guideRoot.GetSiblingIndex();
+                rotateAvatarButton.transform.SetSiblingIndex(Mathf.Max(0, guideIdx - 1));
+            }
+            else
+            {
+                rotateAvatarButton.transform.SetAsLastSibling();
+            }
+        }
+
+        private void ApplyResponsiveWorkoutLayout(bool landscape)
+        {
+            _appliedLandscapeLayout = landscape;
+
+            if (_rootCanvasScaler != null)
+            {
+                _rootCanvasScaler.referenceResolution = landscape ? new Vector2(1920f, 1080f) : new Vector2(1080f, 1920f);
+                _rootCanvasScaler.matchWidthOrHeight = landscape ? 1f : 0f;
+            }
+
+            float topBarHeight = landscape ? 136f : 195f;
+            if (_topBarRt != null)
+            {
+                _topBarRt.sizeDelta = new Vector2(_topBarRt.sizeDelta.x, topBarHeight);
+            }
+
+            if (_readyOverlayRt != null) _readyOverlayRt.offsetMax = new Vector2(0f, -topBarHeight);
+            if (_countdownOverlayRt != null) _countdownOverlayRt.offsetMax = new Vector2(0f, -topBarHeight);
+            if (_restOverlayRt != null) _restOverlayRt.offsetMax = new Vector2(0f, -topBarHeight);
+
+            if (_repCardRt != null)
+            {
+                if (landscape)
+                {
+                    // Tuck rep card top-left so the horizontal center stays completely unobstructed for profile exercises
+                    _repCardRt.anchorMin = new Vector2(0f, 1f);
+                    _repCardRt.anchorMax = new Vector2(0f, 1f);
+                    _repCardRt.pivot = new Vector2(0f, 1f);
+                    _repCardRt.anchoredPosition = new Vector2(32f, -156f);
+                    _repCardRt.localScale = new Vector3(0.76f, 0.76f, 1f);
+                }
+                else
+                {
+                    _repCardRt.anchorMin = new Vector2(0.5f, 1f);
+                    _repCardRt.anchorMax = new Vector2(0.5f, 1f);
+                    _repCardRt.pivot = new Vector2(0.5f, 1f);
+                    _repCardRt.anchoredPosition = new Vector2(0f, -225f);
+                    _repCardRt.localScale = Vector3.one;
+                }
+            }
+
+            if (_orientBtnRt != null)
+            {
+                _orientBtnRt.anchoredPosition = landscape ? new Vector2(-32f, -156f) : new Vector2(-36f, -230f);
+                _orientBtnRt.localScale = landscape ? new Vector3(0.92f, 0.92f, 1f) : Vector3.one;
+            }
+
+            if (_matchCardRt != null)
+            {
+                _matchCardRt.anchoredPosition = landscape ? new Vector2(0f, 22f) : new Vector2(0f, 110f);
+                _matchCardRt.localScale = landscape ? new Vector3(0.72f, 0.72f, 1f) : Vector3.one;
+            }
+
+            if (_bannerRt != null)
+            {
+                _bannerRt.anchoredPosition = landscape ? new Vector2(0f, 165f) : new Vector2(0f, 330f);
+                _bannerRt.localScale = landscape ? new Vector3(0.78f, 0.78f, 1f) : Vector3.one;
+            }
+
+            if (_readyCardRt != null)
+            {
+                _readyCardRt.localScale = landscape ? new Vector3(0.86f, 0.86f, 1f) : Vector3.one;
+            }
+
+            if (restOverlay != null)
+            {
+                Transform restCard = restOverlay.transform.Find("RestCard");
+                if (restCard != null)
+                    restCard.localScale = landscape ? new Vector3(0.85f, 0.85f, 1f) : Vector3.one;
+            }
+
+            if (guideModal != null)
+            {
+                Transform guideCard = guideModal.transform.Find("GuideCard");
+                if (guideCard != null)
+                    guideCard.localScale = landscape ? new Vector3(0.68f, 0.68f, 1f) : Vector3.one;
+            }
+        }
 
         private void HandleGuideClosed() => _isPausedByGuide = false;
 
@@ -1996,8 +2236,6 @@ namespace RehabTrainer.AR_UI
             ShowGhostAvatarEnabled = isOn;
             PlayerPrefs.SetInt(PrefShowGhostAvatar, isOn ? 1 : 0);
             PlayerPrefs.Save();
-            if (rotateAvatarButton != null)
-                rotateAvatarButton.gameObject.SetActive(isOn);
             OnGhostAvatarSettingChanged?.Invoke(isOn);
         }
 
@@ -2115,6 +2353,15 @@ namespace RehabTrainer.AR_UI
         private void SetState(UIState newState)
         {
             CurrentState = newState;
+
+            // Always return to Portrait mode automatically whenever leaving the Workout screen
+            if (newState != UIState.Workout && (_isLandscapeWorkout || _appliedLandscapeLayout))
+            {
+                _isLandscapeWorkout = false;
+                Screen.orientation = ScreenOrientation.Portrait;
+                UpdateOrientationButtonLabel();
+                ApplyResponsiveWorkoutLayout(false);
+            }
 
             if (homePanel != null) homePanel.SetActive(newState == UIState.Home);
             if (exerciseSelectPanel != null) exerciseSelectPanel.SetActive(newState == UIState.ExerciseSelect);
