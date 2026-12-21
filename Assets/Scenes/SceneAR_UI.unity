@@ -48180,11 +48180,11 @@ PrefabInstance:
     m_Modifications:
     - target: {fileID: 7583023780335195972, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
       propertyPath: preferFrontCamera
-      value: 0
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 7583023780335195972, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
       propertyPath: preferredWebCamIndex
-      value: 1
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: 8543087680168938295, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
       propertyPath: m_LocalPosition.x

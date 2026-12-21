@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Video;
 using RehabTrainer.Core;
 using RehabTrainer.AI;
 using RehabTrainer.AR_UI;
@@ -34,16 +35,36 @@ namespace RehabTrainer.Math
         [SerializeField] private CorrectionArrowController correctionArrow;
         [SerializeField] private SkeletonVisualizer skeletonVisualizer;
 
+        [Header("Ghost Digital Twin Sync (0.0 <-> 0.5)")]
+        [Tooltip("Synchronizes the visible Ghost Avatar smoothly to the user's real-time exercise depth (0.0 = Start, 0.5 = Peak).")]
+        [SerializeField] private bool enableDigitalTwinGhostSync = true;
+        [SerializeField, Range(1f, 20f)] private float phaseScrubSmoothRate = 10f;
+        [Tooltip("Default Animator speed used when Digital Twin Sync is OFF or for isometric exercises.")]
+        [SerializeField, Range(0.2f, 1.5f)] private float baseGhostSpeed = 0.65f;
+
         [Header("Testing & Webcam Background (PC / Editor)")]
         [Tooltip("Automatically disables MockFeedbackProvider in the scene so it does not overwrite real Module 3 feedback.")]
         [SerializeField] private bool disableARMockFeedbackProvider = true;
+        [Tooltip("When using TestVideoOrTexture mode, holds the video at 00:00 and starts it at the exact frame the Ghost starts the set.")]
+        [SerializeField] private bool syncTestVideoWithWorkout = true;
         [Tooltip("Renders the PC webcam fullscreen behind the 3D Ghost Avatar (simulating ARCameraBackground in Editor/Simulator).")]
         [SerializeField] private bool showFullscreenWebcamBackground = true;
+        [Tooltip("Keep full body (head to feet) visible without vertical cropping on wider screens/tablets.")]
+        [SerializeField] private bool fitFullBodyWithoutCropping = true;
         [Tooltip("Shows a small unobtrusive AI latency/FPS readout during active workouts.")]
         [SerializeField] private bool showBenchmarkReadout = true;
 
         private Animator lastSyncedGhostAnimator;
         private bool usingLiveAI;
+
+        // Digital Twin continuous phase sync state
+        private float smoothedCyclePhase;
+        private bool cyclePhaseInitialized;
+        private bool videoHeldForSetStart;
+
+        // Fixed-rotation anchor for the 3D user skeleton so rotating the Ghost ("Ruota 90°")
+        // rotates ONLY the Ghost Avatar without spinning the user's live skeleton
+        private GameObject skeletonFixedAnchorObj;
 
         private static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
 
@@ -86,7 +107,8 @@ namespace RehabTrainer.Math
 
                 if (ghostController != null)
                 {
-                    aiPipeline.SetSkeletonOrigin(ghostController.transform);
+                    EnsureSkeletonFixedAnchor();
+                    aiPipeline.SetSkeletonOrigin(skeletonFixedAnchorObj.transform);
                 }
 
                 if (showFullscreenWebcamBackground)
@@ -157,6 +179,10 @@ namespace RehabTrainer.Math
 
         private void OnDestroy()
         {
+            if (skeletonFixedAnchorObj != null)
+            {
+                Destroy(skeletonFixedAnchorObj);
+            }
             if (webcamBgQuadObj != null)
             {
                 Destroy(webcamBgQuadObj);
@@ -170,7 +196,10 @@ namespace RehabTrainer.Math
         private void Update()
         {
             SyncGhostAnimatorIfChanged();
+            UpdateSkeletonFixedAnchorPosition();
+            UpdateTestVideoSync();
             UpdateFullscreenWebcamBackground();
+            UpdateDigitalTwinGhostSync();
         }
 
         /// <summary>
@@ -266,15 +295,33 @@ namespace RehabTrainer.Math
 
             float quadWidth;
             float quadHeight;
-            if (contentAspect >= attachedCamera.aspect)
+            if (fitFullBodyWithoutCropping)
             {
-                quadHeight = frustumHeight;
-                quadWidth = quadHeight * contentAspect;
+                // Contain/Fit mode: preserves full head-to-feet height without vertical cropping
+                if (contentAspect >= attachedCamera.aspect)
+                {
+                    quadWidth = frustumWidth;
+                    quadHeight = quadWidth / contentAspect;
+                }
+                else
+                {
+                    quadHeight = frustumHeight;
+                    quadWidth = quadHeight * contentAspect;
+                }
             }
             else
             {
-                quadWidth = frustumWidth;
-                quadHeight = quadWidth / contentAspect;
+                // Cover mode: fills 100% of screen area (may crop top/bottom or sides)
+                if (contentAspect >= attachedCamera.aspect)
+                {
+                    quadHeight = frustumHeight;
+                    quadWidth = quadHeight * contentAspect;
+                }
+                else
+                {
+                    quadWidth = frustumWidth;
+                    quadHeight = quadWidth / contentAspect;
+                }
             }
 
             webcamBgQuadObj.transform.localScale = new Vector3(quadWidth, quadHeight, 1f);
@@ -302,12 +349,34 @@ namespace RehabTrainer.Math
 
             if (usingLiveAI && aiPipeline != null)
             {
-                aiPipeline.SetSkeletonOrigin(ghostController.transform);
+                EnsureSkeletonFixedAnchor();
+                aiPipeline.SetSkeletonOrigin(skeletonFixedAnchorObj.transform);
             }
             else if (syncMockWithGhostAnimator && mockPoseProvider != null)
             {
                 mockPoseProvider.SetTargetAnimator(active);
             }
+        }
+
+        private void EnsureSkeletonFixedAnchor()
+        {
+            if (skeletonFixedAnchorObj == null)
+            {
+                skeletonFixedAnchorObj = new GameObject("SkeletonFixedAnchor");
+                skeletonFixedAnchorObj.transform.rotation = Quaternion.identity;
+            }
+
+            UpdateSkeletonFixedAnchorPosition();
+        }
+
+        private void UpdateSkeletonFixedAnchorPosition()
+        {
+            if (skeletonFixedAnchorObj == null || ghostController == null)
+                return;
+
+            // Follow AR room position of the Ghost while keeping rotation fixed to camera space
+            skeletonFixedAnchorObj.transform.position = ghostController.transform.position;
+            skeletonFixedAnchorObj.transform.rotation = Quaternion.identity;
         }
 
         private void HandleIncomingPose(PoseFrame userPose)
@@ -350,18 +419,143 @@ namespace RehabTrainer.Math
         private void HandleExerciseSelected(ExerciseType exercise)
         {
             evaluator?.SetExercise(exercise);
+            float startTime = evaluator != null ? evaluator.GhostStartNormalizedTime : 0f;
+            ForceGhostToExerciseState(exercise, startTime);
         }
 
         private void HandleSetStarted(int setIndex, int totalSets)
         {
             SyncGhostAnimatorIfChanged();
             evaluator?.ResetSession();
+            cyclePhaseInitialized = false;
+
+            if (evaluator != null)
+            {
+                ForceGhostToExerciseState(evaluator.ActiveExercise, evaluator.GhostStartNormalizedTime);
+            }
+            ghostController?.SetPlaybackSpeed(baseGhostSpeed);
+
+            if (syncTestVideoWithWorkout && usingLiveAI && aiPipeline != null)
+            {
+                VideoPlayer vp = aiPipeline.GetComponent<VideoPlayer>();
+                if (vp != null)
+                {
+                    vp.time = 0d;
+                    vp.Play();
+                    videoHeldForSetStart = false;
+                }
+            }
         }
 
         private void HandlePauseOrStop()
         {
             ghostController?.ClearErrorHighlight(immediate: false);
+            ghostController?.SetPlaybackSpeed(baseGhostSpeed);
             correctionArrow?.HideArrow();
+
+            if (syncTestVideoWithWorkout && usingLiveAI && aiPipeline != null)
+            {
+                VideoPlayer vp = aiPipeline.GetComponent<VideoPlayer>();
+                if (vp != null && vp.isPlaying)
+                {
+                    vp.Pause();
+                    vp.time = 0d;
+                    videoHeldForSetStart = true;
+                }
+            }
+        }
+
+        private void UpdateTestVideoSync()
+        {
+            if (!syncTestVideoWithWorkout || !usingLiveAI || aiPipeline == null || uiManager == null)
+                return;
+
+            // Hold test video on frame 0 during menus / Ready / Countdown until the exact frame the set starts
+            if (!uiManager.IsWorkoutActive && !videoHeldForSetStart)
+            {
+                CameraFrameProvider cam = aiPipeline.CameraProvider;
+                VideoPlayer vp = aiPipeline.GetComponent<VideoPlayer>();
+                if (vp != null && cam != null && cam.IsReady && vp.isPlaying)
+                {
+                    vp.Pause();
+                    vp.time = 0d;
+                    videoHeldForSetStart = true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Digital Twin Continuous Sync: smoothly maps the user's real-time exercise depth [0..1]
+        /// onto the Ghost Animator's continuous curve [0.0 = Start <-> 0.5 = Peak] with zero jumps,
+        /// explicitly playing the active exercise state so Animator never stalls on default state.
+        /// </summary>
+        private void UpdateDigitalTwinGhostSync()
+        {
+            if (!enableDigitalTwinGhostSync || evaluator == null || ghostController == null)
+                return;
+
+            bool workoutActive = uiManager == null || uiManager.IsWorkoutActive;
+            Animator ghostAnim = ghostController.ActiveAnimator;
+            if (!workoutActive || ghostAnim == null)
+                return;
+
+            // Isometric hold exercises (e.g. Plank) do not have a Start <-> Peak cycle
+            if (evaluator.CurrentFsmState == RepState.Holding)
+                return;
+
+            float dt = Time.deltaTime;
+            if (dt <= 0.0001f)
+                return;
+
+            float targetNormalizedTime = Mathf.Lerp(
+                evaluator.GhostStartNormalizedTime,
+                evaluator.GhostPeakNormalizedTime,
+                Mathf.Clamp01(evaluator.UserPhase01));
+            if (!cyclePhaseInitialized)
+            {
+                smoothedCyclePhase = targetNormalizedTime;
+                cyclePhaseInitialized = true;
+            }
+            else
+            {
+                float scrubT = 1f - Mathf.Exp(-phaseScrubSmoothRate * dt);
+                smoothedCyclePhase = Mathf.Lerp(smoothedCyclePhase, targetNormalizedTime, scrubT);
+            }
+
+            int targetStateHash = ResolveExerciseStateHash(ghostAnim, evaluator.ActiveExercise);
+            ghostAnim.speed = 0f;
+            ghostAnim.Play(targetStateHash, 0, smoothedCyclePhase);
+        }
+
+        private void ForceGhostToExerciseState(ExerciseType exercise, float normalizedTime)
+        {
+            if (ghostController == null || ghostController.ActiveAnimator == null)
+                return;
+
+            Animator anim = ghostController.ActiveAnimator;
+            int hash = ResolveExerciseStateHash(anim, exercise);
+            anim.Play(hash, 0, normalizedTime);
+            anim.Update(0f);
+        }
+
+        private static int ResolveExerciseStateHash(Animator anim, ExerciseType exercise)
+        {
+            string stateName = exercise switch
+            {
+                ExerciseType.AirSquat => "Squat",
+                ExerciseType.PushUp => "Push Up",
+                ExerciseType.Plank => "Plank",
+                ExerciseType.Situps => "Situps",
+                ExerciseType.KettlebellSwing => "KettlebellSwing",
+                ExerciseType.Snatch => "Snatch",
+                _ => "Squat"
+            };
+
+            int hash = Animator.StringToHash(stateName);
+            if (anim != null && anim.HasState(0, hash))
+                return hash;
+
+            return anim != null ? anim.GetCurrentAnimatorStateInfo(0).fullPathHash : hash;
         }
 
         private void OnGUI()
@@ -373,20 +567,23 @@ namespace RehabTrainer.Math
             if (!workoutActive)
                 return;
 
+            float uiScale = Mathf.Clamp(Screen.width / 420f, 1f, 4f);
             if (benchmarkLabelStyle == null)
             {
                 benchmarkLabelStyle = new GUIStyle(GUI.skin.box)
                 {
-                    fontSize = 13,
                     alignment = TextAnchor.MiddleLeft,
                     normal = { textColor = Color.white }
                 };
             }
+            benchmarkLabelStyle.fontSize = Mathf.RoundToInt(12f * uiScale);
 
             string backend = aiPipeline.ActiveBackendIsGpu ? "GPU" : "CPU";
             string text = $" AI ({backend}): {aiPipeline.SmoothedInferenceMs:F1} ms | {aiPipeline.SmoothedFps:F0} FPS";
-            // Placed neatly top-left below the header bar so it never overlaps POSTURE MATCH or the notch
-            Rect rect = new Rect(12f, Screen.height * 0.13f, 210f, 26f);
+            float margin = 10f * uiScale;
+            float boxW = 195f * uiScale;
+            float boxH = 24f * uiScale;
+            Rect rect = new Rect(margin, Screen.height * 0.215f, boxW, boxH);
             GUI.Box(rect, text, benchmarkLabelStyle);
         }
     }
