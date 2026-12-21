@@ -26,7 +26,7 @@ namespace RehabTrainer.AR_UI
         private const string SavedCircuitsPrefsKey = "RehabTrainer_SavedCircuits_v1";
         private const string PrefShowCorrectionBanner = "RehabTrainer_ShowCorrectionBanner";
         private const string PrefAudioFeedback = "RehabTrainer_AudioFeedback";
-        private const string PrefShowGhostAvatar = "RehabTrainer_ShowGhostAvatar_v2";
+        private const string PrefShowGhostAvatar = "RehabTrainer_ShowGhostAvatar_v3";
         private const string PrefShowSkeleton = "RehabTrainer_ShowSkeleton";
         private const string PrefUseFrontCamera = "RehabTrainer_UseFrontCamera";
         private const string PrefGhostSpeed = "RehabTrainer_GhostSpeed";
@@ -312,6 +312,7 @@ namespace RehabTrainer.AR_UI
         public event Action<bool> OnSkeletonVisibilitySettingChanged;
         public event Action<bool> OnUseFrontCameraSettingChanged;
         public event Action<float> OnGhostSpeedSettingChanged;
+        public event Action<float> OnGreenThresholdSettingChanged;
         public event Action<bool> OnAudioFeedbackSettingChanged;
         public event Action<UserProfileData> OnUserProfileUpdated;
         public event Action OnRotateAvatarRequested;
@@ -332,10 +333,11 @@ namespace RehabTrainer.AR_UI
 
         public bool ShowCorrectionBannerSetting { get; private set; } = true;
         public bool AudioFeedbackEnabled { get; private set; } = true;
-        public bool ShowGhostAvatarEnabled { get; private set; } = false;
+        public bool ShowGhostAvatarEnabled { get; private set; } = true;
         public bool ShowSkeletonEnabled { get; private set; } = true;
         public bool UseFrontCameraEnabled { get; private set; } = true;
         public float GhostPlaybackSpeed { get; private set; } = 1.0f;
+        public float GreenThresholdSetting => greenThreshold;
 
         private float _currentFillAmount = 1f;
         private float _targetFillAmount = 1f;
@@ -2195,7 +2197,7 @@ namespace RehabTrainer.AR_UI
         {
             ShowCorrectionBannerSetting = PlayerPrefs.GetInt(PrefShowCorrectionBanner, 1) == 1;
             AudioFeedbackEnabled = PlayerPrefs.GetInt(PrefAudioFeedback, 1) == 1;
-            ShowGhostAvatarEnabled = PlayerPrefs.GetInt(PrefShowGhostAvatar, 0) == 1;
+            ShowGhostAvatarEnabled = PlayerPrefs.GetInt(PrefShowGhostAvatar, 1) == 1;
             ShowSkeletonEnabled = PlayerPrefs.GetInt(PrefShowSkeleton, 1) == 1;
             UseFrontCameraEnabled = PlayerPrefs.GetInt(PrefUseFrontCamera, 1) == 1;
             GhostPlaybackSpeed = Mathf.Clamp(PlayerPrefs.GetFloat(PrefGhostSpeed, 1.0f), 0.5f, 1.5f);
@@ -2300,6 +2302,7 @@ namespace RehabTrainer.AR_UI
             PlayerPrefs.SetFloat(PrefGreenThreshold, greenThreshold);
             PlayerPrefs.Save();
             UpdateGreenThresholdLabel();
+            OnGreenThresholdSettingChanged?.Invoke(greenThreshold);
         }
 
         private void UpdateGreenThresholdLabel()

@@ -35,8 +35,10 @@ namespace RehabTrainer.Math
         [SerializeField] private CorrectionArrowController correctionArrow;
         [SerializeField] private SkeletonVisualizer skeletonVisualizer;
 
-        [Header("Ghost Digital Twin Sync (0.0 <-> 0.5)")]
-        [Tooltip("Synchronizes the visible Ghost Avatar smoothly to the user's real-time exercise depth (0.0 = Start, 0.5 = Peak).")]
+        [Header("Ghost Full-Body Mirror / Digital Twin Sync")]
+        [Tooltip("Drives the green Ghost Avatar's arms, legs, torso, position, and scale directly from the user's live camera keypoints.")]
+        [SerializeField] private bool enableFullBodyAvatarTracking = true;
+        [Tooltip("Fallback: synchronizes the visible Ghost Avatar smoothly to the user's real-time exercise depth (0.0 = Start, 0.5 = Peak) when Full-Body Tracking is OFF.")]
         [SerializeField] private bool enableDigitalTwinGhostSync = true;
         [SerializeField, Range(1f, 20f)] private float phaseScrubSmoothRate = 10f;
         [Tooltip("Default Animator speed used when Digital Twin Sync is OFF or for isometric exercises.")]
@@ -104,6 +106,11 @@ namespace RehabTrainer.Math
             hasStarted = true;
             ResolveReferences();
 
+            if (uiManager != null)
+            {
+                evaluator?.SetMinValidMatchPercent(uiManager.GreenThresholdSetting);
+            }
+
             if (!TryActivateLiveAIMode())
             {
                 ActivateMockFallbackMode();
@@ -142,6 +149,10 @@ namespace RehabTrainer.Math
                 uiManager.OnWorkoutEnded += HandlePauseOrStop;
                 uiManager.OnUseFrontCameraSettingChanged -= HandleUseFrontCameraChanged;
                 uiManager.OnUseFrontCameraSettingChanged += HandleUseFrontCameraChanged;
+                uiManager.OnGreenThresholdSettingChanged -= HandleGreenThresholdChanged;
+                uiManager.OnGreenThresholdSettingChanged += HandleGreenThresholdChanged;
+
+                evaluator?.SetMinValidMatchPercent(uiManager.GreenThresholdSetting);
             }
         }
 
@@ -170,6 +181,7 @@ namespace RehabTrainer.Math
                 uiManager.OnRestStarted -= HandlePauseOrStop;
                 uiManager.OnWorkoutEnded -= HandlePauseOrStop;
                 uiManager.OnUseFrontCameraSettingChanged -= HandleUseFrontCameraChanged;
+                uiManager.OnGreenThresholdSettingChanged -= HandleGreenThresholdChanged;
             }
         }
 
@@ -209,7 +221,8 @@ namespace RehabTrainer.Math
                 }
                 if (!wasGuideModalOpen && ghostController != null)
                 {
-                    // Restore normal playback speed so the 3D Guide Modal preview animates smoothly
+                    // Release live body mirroring and restore normal playback speed for the '?' 3D Guide Modal
+                    ghostController.ReleaseLiveUserPose();
                     ghostController.ResumeAnimation();
                 }
             }
@@ -223,7 +236,10 @@ namespace RehabTrainer.Math
             UpdateSkeletonFixedAnchorPosition();
             UpdateTestVideoSync();
             UpdateFullscreenWebcamBackground();
-            UpdateDigitalTwinGhostSync();
+            if (!enableFullBodyAvatarTracking)
+            {
+                UpdateDigitalTwinGhostSync();
+            }
         }
 
         private void ResolveReferences()
@@ -347,6 +363,11 @@ namespace RehabTrainer.Math
             {
                 aiPipeline.CameraProvider.SetPreferFrontCamera(useFrontCamera, restartIfNeeded: true);
             }
+        }
+
+        private void HandleGreenThresholdChanged(float newThresholdPercent)
+        {
+            evaluator?.SetMinValidMatchPercent(newThresholdPercent);
         }
 
         /// <summary>
@@ -645,11 +666,17 @@ namespace RehabTrainer.Math
 
             SyncGhostAnimatorIfChanged();
 
-            // Project visual 3D skeleton directly onto the user's real body in the camera video
+            // Project visual 3D pose directly onto the user's real body in the camera video
+            PoseFrame visualPose = BuildCameraAlignedVisualPose(in userPose);
+
             if (skeletonVisualizer != null)
             {
-                PoseFrame visualPose = BuildCameraAlignedVisualPose(in userPose);
                 skeletonVisualizer.UpdatePose(visualPose);
+            }
+
+            if (enableFullBodyAvatarTracking && ghostController != null && !(uiManager != null && uiManager.IsGuideModalOpen))
+            {
+                ghostController.ApplyLiveUserPose(in visualPose);
             }
 
             // Evaluate reps and posture feedback on pure 3D metric landmarks ONLY while the set is actively running
@@ -667,9 +694,19 @@ namespace RehabTrainer.Math
                 uiManager.UpdateFeedback(feedback);
             }
 
+            ExerciseFeedback visualFeedback = feedback;
+            if (hasValidVisualOverlay && feedback.hasError)
+            {
+                visualFeedback.errorWorldPos = visualWorldLandmarks[(int)feedback.errorJoint];
+                if (attachedCamera != null)
+                {
+                    visualFeedback.correctionDir = attachedCamera.transform.TransformDirection(feedback.correctionDir);
+                }
+            }
+
             if (ghostController != null)
             {
-                ghostController.ApplyFeedback(feedback);
+                ghostController.ApplyFeedback(enableFullBodyAvatarTracking ? visualFeedback : feedback);
             }
 
             if (skeletonVisualizer != null)
@@ -683,19 +720,9 @@ namespace RehabTrainer.Math
                 {
                     correctionArrow.HideArrow();
                 }
-                else if (hasValidVisualOverlay && feedback.hasError)
-                {
-                    ExerciseFeedback visualFeedback = feedback;
-                    visualFeedback.errorWorldPos = visualWorldLandmarks[(int)feedback.errorJoint];
-                    if (attachedCamera != null)
-                    {
-                        visualFeedback.correctionDir = attachedCamera.transform.TransformDirection(feedback.correctionDir);
-                    }
-                    correctionArrow.ApplyFeedback(visualFeedback);
-                }
                 else
                 {
-                    correctionArrow.ApplyFeedback(feedback);
+                    correctionArrow.ApplyFeedback(visualFeedback);
                 }
             }
         }

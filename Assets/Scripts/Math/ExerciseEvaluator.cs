@@ -82,6 +82,7 @@ namespace RehabTrainer.Math
         private float shallowRepNoticeTimer;
         private float smoothedMatchPercent = 100f;
         private bool matchPercentInitialized;
+        private float? minValidMatchPercentOverride;
         private const float RejectedNoticeDurationSec = 1.8f;
 
         private void Awake()
@@ -130,6 +131,17 @@ namespace RehabTrainer.Math
 
             activeExercise = config.ExerciseType;
             ApplyExerciseSettings(config.ToRuntimeSettings());
+        }
+
+        /// <summary>
+        /// Overrides the minimum postural match (%) required by RepCounterFSM to count a repetition as valid
+        /// (e.g. synced from the Settings UI slider).
+        /// </summary>
+        public void SetMinValidMatchPercent(float minMatchPercent)
+        {
+            float clamped = Mathf.Clamp(minMatchPercent, 0f, 100f);
+            minValidMatchPercentOverride = clamped;
+            repCounter?.SetMinValidMatchPercent(clamped);
         }
 
         /// <summary>
@@ -364,13 +376,22 @@ namespace RehabTrainer.Math
 
             bool hasSpatialViolation = hasPhaseSample && worstSpatialDevMm > activeSettings.JointDeviationToleranceMm;
 
+            // 4b. Gravity-relative body orientation check (prevents e.g. standing Squat from scoring high on Push-Up/Plank)
+            bool hasOrientationViolation = CheckBodyOrientationViolation(
+                in userFrame,
+                activeSettings.ExerciseType,
+                minLandmarkVisibility,
+                out string orientationMessage);
+
             // 5. Overall postural match score (0..100%) smoothed against single-frame camera jitter
-            float rawMatchPercent = PoseMathUtils.ComputeMatchPercent(
-                meanDeviationMm,
-                meanAngleErrorDeg,
-                hasPhaseSample,
-                activeSettings.MaxDeviationMm,
-                activeSettings.MaxAngleErrorDeg);
+            float rawMatchPercent = hasOrientationViolation
+                ? 8f
+                : PoseMathUtils.ComputeMatchPercent(
+                    meanDeviationMm,
+                    meanAngleErrorDeg,
+                    hasPhaseSample,
+                    activeSettings.MaxDeviationMm,
+                    activeSettings.MaxAngleErrorDeg);
 
             if (!matchPercentInitialized)
             {
@@ -385,8 +406,8 @@ namespace RehabTrainer.Math
             float matchPercent = smoothedMatchPercent;
             float spatialJitterMm = jitterTracker.Update(in userFrame, minLandmarkVisibility);
 
-            // 6. Advance RepCounterFSM using bilateral primary joint angle
-            if (hasPrimaryAngle)
+            // 6. Advance RepCounterFSM using bilateral primary joint angle (paused while in wrong body orientation)
+            if (hasPrimaryAngle && !hasOrientationViolation)
             {
                 repCounter.Update(primaryJointAngleDeg, matchPercent, Time.deltaTime);
                 currentFsmState = repCounter.CurrentState;
@@ -394,14 +415,14 @@ namespace RehabTrainer.Math
 
                 if (repCounter.RepJustCompleted && logRepEvents)
                 {
-                    Debug.Log($"[ExerciseEvaluator] {activeSettings.ExerciseType} — Rep #{repCounter.RepCount} VALIDA (media {lastRepAverageMatch:F1}%)");
+                    Debug.Log($"[ExerciseEvaluator] {activeSettings.ExerciseType} — Rep #{repCounter.RepCount} VALIDA (mediana {lastRepAverageMatch:F1}%)");
                 }
                 else if (repCounter.RepJustRejected)
                 {
                     rejectedNoticeTimer = RejectedNoticeDurationSec;
                     if (logRepEvents)
                     {
-                        Debug.LogWarning($"[ExerciseEvaluator] {activeSettings.ExerciseType} — Rep SCARTATA (media {lastRepAverageMatch:F1}% < {activeSettings.MinValidMatchPercent:F0}%)");
+                        Debug.LogWarning($"[ExerciseEvaluator] {activeSettings.ExerciseType} — Rep SCARTATA (mediana {lastRepAverageMatch:F1}% < {repCounter.MinValidMatchPercent:F0}%)");
                     }
                 }
                 else if (repCounter.ShallowRepJustDetected)
@@ -411,11 +432,18 @@ namespace RehabTrainer.Math
             }
 
             // 7. Determine primary error joint, world position, correction direction, and user message
-            bool hasError = hasValgusViolation || hasAngleViolation || hasSpatialViolation;
+            bool hasError = hasOrientationViolation || hasValgusViolation || hasAngleViolation || hasSpatialViolation;
             PoseLandmark errorJoint;
             Vector3 correctionDir = Vector3.zero;
 
-            if (hasValgusViolation)
+            if (hasOrientationViolation)
+            {
+                errorJoint = PoseLandmark.LeftHip;
+                correctionDir = (activeSettings.ExerciseType == ExerciseType.PushUp || activeSettings.ExerciseType == ExerciseType.Plank)
+                    ? Vector3.down
+                    : Vector3.up;
+            }
+            else if (hasValgusViolation)
             {
                 errorJoint = valgusKnee;
                 correctionDir = valgusOutwardDir;
@@ -441,7 +469,11 @@ namespace RehabTrainer.Math
             Vector3 errorUserWorldPos = userFrame.GetLandmark(errorJoint);
 
             string feedbackMessage;
-            if (hasValgusViolation)
+            if (hasOrientationViolation)
+            {
+                feedbackMessage = orientationMessage;
+            }
+            else if (hasValgusViolation)
             {
                 feedbackMessage = "Non chiudere le ginocchia verso l'interno!";
             }
@@ -507,10 +539,11 @@ namespace RehabTrainer.Math
         private void ApplyExerciseSettings(ExerciseRuntimeSettings settings)
         {
             activeSettings = settings;
+            float effectiveMinMatch = minValidMatchPercentOverride ?? settings.MinValidMatchPercent;
             repCounter.Configure(
                 settings.StartThresholdDeg,
                 settings.PeakThresholdDeg,
-                settings.MinValidMatchPercent,
+                effectiveMinMatch,
                 settings.IsHoldExercise,
                 settings.InvertDirection);
 
@@ -586,6 +619,58 @@ namespace RehabTrainer.Math
             {
                 ghostMaterial.SetFloat(ErrorWeightShaderId, 0f);
             }
+        }
+
+        private static bool CheckBodyOrientationViolation(
+            in PoseFrame userFrame,
+            ExerciseType exercise,
+            float minVisibility,
+            out string message)
+        {
+            message = string.Empty;
+
+            bool requiresHorizontal = exercise == ExerciseType.PushUp || exercise == ExerciseType.Plank;
+            bool requiresUpright = exercise == ExerciseType.AirSquat
+                                || exercise == ExerciseType.KettlebellSwing
+                                || exercise == ExerciseType.Snatch;
+
+            if (!requiresHorizontal && !requiresUpright)
+                return false;
+
+            if (!PoseMathUtils.TryGetMidHip(in userFrame, out Vector3 midHip, minVisibility))
+                return false;
+
+            bool hasLS = userFrame.GetVisibility(PoseLandmark.LeftShoulder) >= minVisibility;
+            bool hasRS = userFrame.GetVisibility(PoseLandmark.RightShoulder) >= minVisibility;
+            Vector3 midShoulder;
+            if (hasLS && hasRS)
+                midShoulder = (userFrame.GetLandmark(PoseLandmark.LeftShoulder) + userFrame.GetLandmark(PoseLandmark.RightShoulder)) * 0.5f;
+            else if (hasLS)
+                midShoulder = userFrame.GetLandmark(PoseLandmark.LeftShoulder);
+            else if (hasRS)
+                midShoulder = userFrame.GetLandmark(PoseLandmark.RightShoulder);
+            else
+                return false;
+
+            Vector3 spine = midShoulder - midHip;
+            if (spine.sqrMagnitude < 0.01f)
+                return false;
+
+            float verticality = Mathf.Abs(Vector3.Dot(spine.normalized, Vector3.up));
+
+            if (requiresHorizontal && verticality > 0.72f)
+            {
+                message = "Mettiti a terra in posizione orizzontale!";
+                return true;
+            }
+
+            if (requiresUpright && verticality < 0.32f)
+            {
+                message = "Mettiti in piedi per questo esercizio!";
+                return true;
+            }
+
+            return false;
         }
 
         private static string GetShallowRepCue(ExerciseType exercise)

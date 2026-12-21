@@ -1774,7 +1774,7 @@ namespace RehabTrainer.Editor
             showCorrectionBannerToggle = CreateToggleRow("Toggle_CorrectionBanner", listGo.transform, "Banner Correzioni Posturali", sprites);
             audioFeedbackToggle        = CreateToggleRow("Toggle_AudioFeedback",    listGo.transform, "Feedback Audio",              sprites);
             showGhostAvatarToggle      = CreateToggleRow("Toggle_GhostAvatar",      listGo.transform, "Mostra Ghost Avatar 3D",      sprites);
-            showGhostAvatarToggle.isOn = false; // Default OFF during live workout (always shown inside '?' 3D Guide)
+            showGhostAvatarToggle.isOn = true; // Live full-body mirror avatar enabled by default
             showSkeletonToggle         = CreateToggleRow("Toggle_Skeleton",         listGo.transform, "Mostra Scheletro 3D",         sprites);
             useFrontCameraToggle       = CreateToggleRow("Toggle_FrontCamera",      listGo.transform, "Usa Fotocamera Frontale",     sprites);
 

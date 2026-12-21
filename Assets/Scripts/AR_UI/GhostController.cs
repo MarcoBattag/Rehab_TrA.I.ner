@@ -49,12 +49,13 @@ namespace RehabTrainer.AR_UI
         private float _currentErrorWeight;
         private float _targetErrorWeight;
         private Vector3 _targetErrorPos;
-        private bool _userVisibilitySetting = false;
+        private bool _userVisibilitySetting = true;
         private bool _isInWorkoutScreen;
         private bool _isPlaying;
         private bool _isGuidePreviewActive;
         private Quaternion _targetRotation;
         private bool _isRotating;
+        private FullBodyAvatarDriver _fullBodyDriver;
 
         private void Awake()
         {
@@ -62,6 +63,9 @@ namespace RehabTrainer.AR_UI
             _targetRotation = transform.rotation;
             maleAvatarRoot = ResolveSceneInstance(maleAvatarRoot);
             femaleAvatarRoot = ResolveSceneInstance(femaleAvatarRoot);
+
+            _fullBodyDriver = GetComponent<FullBodyAvatarDriver>() ?? gameObject.AddComponent<FullBodyAvatarDriver>();
+            CaptureAvatarRestPoses();
 
             InitializeRuntimeMaterial();
 
@@ -282,7 +286,50 @@ namespace RehabTrainer.AR_UI
         public void SetGuidePreviewActive(bool active)
         {
             _isGuidePreviewActive = active;
+            if (active)
+                _fullBodyDriver?.ReleaseControl();
             RefreshVisibility();
+        }
+
+        /// <summary>
+        /// Mirrors the user's real-time camera-aligned 3D PoseFrame directly onto the green Ghost Avatar
+        /// (full-body tracking mode). Ignored while the '?' 3D Guide Modal is open.
+        /// </summary>
+        public void ApplyLiveUserPose(in PoseFrame visualPose)
+        {
+            if (_isGuidePreviewActive || !ShouldShowAvatar() || ActiveAnimator == null)
+                return;
+
+            _fullBodyDriver?.SetLivePose(ActiveAnimator, in visualPose);
+        }
+
+        /// <summary>
+        /// Releases live full-body mirroring and restores normal Animator playback (e.g. for '?' guide or menus).
+        /// </summary>
+        public void ReleaseLiveUserPose()
+        {
+            _fullBodyDriver?.ReleaseControl();
+        }
+
+        private void CaptureAvatarRestPoses()
+        {
+            if (_fullBodyDriver == null)
+                return;
+
+            if (maleAvatarRoot != null)
+            {
+                Animator mAnim = maleAvatarRoot.GetComponentInChildren<Animator>(includeInactive: true);
+                if (mAnim != null) _fullBodyDriver.CaptureRestPose(mAnim);
+            }
+            if (femaleAvatarRoot != null)
+            {
+                Animator fAnim = femaleAvatarRoot.GetComponentInChildren<Animator>(includeInactive: true);
+                if (fAnim != null) _fullBodyDriver.CaptureRestPose(fAnim);
+            }
+            if (fallbackAnimator != null)
+            {
+                _fullBodyDriver.CaptureRestPose(fallbackAnimator);
+            }
         }
 
         #endregion
@@ -443,6 +490,7 @@ namespace RehabTrainer.AR_UI
         private void HandleWorkoutEnded()
         {
             _isInWorkoutScreen = false;
+            _fullBodyDriver?.ReleaseControl();
             PauseAnimation();
             ClearErrorHighlight(immediate: true);
             RefreshVisibility();
