@@ -26,7 +26,7 @@ namespace RehabTrainer.AR_UI
         private const string SavedCircuitsPrefsKey = "RehabTrainer_SavedCircuits_v1";
         private const string PrefShowCorrectionBanner = "RehabTrainer_ShowCorrectionBanner";
         private const string PrefAudioFeedback = "RehabTrainer_AudioFeedback";
-        private const string PrefShowGhostAvatar = "RehabTrainer_ShowGhostAvatar";
+        private const string PrefShowGhostAvatar = "RehabTrainer_ShowGhostAvatar_v2";
         private const string PrefShowSkeleton = "RehabTrainer_ShowSkeleton";
         private const string PrefUseFrontCamera = "RehabTrainer_UseFrontCamera";
         private const string PrefGhostSpeed = "RehabTrainer_GhostSpeed";
@@ -321,6 +321,7 @@ namespace RehabTrainer.AR_UI
         public UIState CurrentState { get; private set; } = UIState.Home;
         public WorkoutPhase CurrentPhase { get; private set; } = WorkoutPhase.Ready;
         public ExerciseType CurrentExercise { get; private set; } = ExerciseType.AirSquat;
+        public bool IsGuideModalOpen => _isPausedByGuide || (guideModal != null && guideModal.IsOpen);
         public bool IsWorkoutActive => CurrentState == UIState.Workout && CurrentPhase == WorkoutPhase.Active && !_isPausedByGuide;
 
         // Session configuration
@@ -331,7 +332,7 @@ namespace RehabTrainer.AR_UI
 
         public bool ShowCorrectionBannerSetting { get; private set; } = true;
         public bool AudioFeedbackEnabled { get; private set; } = true;
-        public bool ShowGhostAvatarEnabled { get; private set; } = true;
+        public bool ShowGhostAvatarEnabled { get; private set; } = false;
         public bool ShowSkeletonEnabled { get; private set; } = true;
         public bool UseFrontCameraEnabled { get; private set; } = true;
         public float GhostPlaybackSpeed { get; private set; } = 1.0f;
@@ -379,6 +380,7 @@ namespace RehabTrainer.AR_UI
 
         private void Awake()
         {
+            Application.targetFrameRate = 60;
             _targetBarColor = greenColor;
             if (animationFX == null)
                 animationFX = GetComponent<UIAnimationFX>() ?? gameObject.AddComponent<UIAnimationFX>();
@@ -1243,6 +1245,8 @@ namespace RehabTrainer.AR_UI
             }
 
             SetCorrectionBanner(false, string.Empty);
+            if (rotateAvatarButton != null)
+                rotateAvatarButton.gameObject.SetActive(ShowGhostAvatarEnabled);
             SetState(UIState.Workout);
             SetWorkoutPhase(WorkoutPhase.Ready);
 
@@ -1484,7 +1488,9 @@ namespace RehabTrainer.AR_UI
             if (matchPercentText != null)
                 matchPercentText.text = $"{Mathf.RoundToInt(clampedMatch)}%";
 
-            bool showBanner = ShowCorrectionBannerSetting && feedback.hasError && !string.IsNullOrWhiteSpace(feedback.message);
+            bool isGuidanceNotice = !string.IsNullOrWhiteSpace(feedback.message) &&
+                                    !string.Equals(feedback.message, "Ottima postura!", StringComparison.OrdinalIgnoreCase);
+            bool showBanner = ShowCorrectionBannerSetting && (feedback.hasError || isGuidanceNotice);
             SetCorrectionBanner(showBanner, showBanner ? feedback.message : string.Empty);
 
             if (_currentSetReps >= TargetRepsPerSet)
@@ -1949,7 +1955,7 @@ namespace RehabTrainer.AR_UI
         {
             ShowCorrectionBannerSetting = PlayerPrefs.GetInt(PrefShowCorrectionBanner, 1) == 1;
             AudioFeedbackEnabled = PlayerPrefs.GetInt(PrefAudioFeedback, 1) == 1;
-            ShowGhostAvatarEnabled = PlayerPrefs.GetInt(PrefShowGhostAvatar, 1) == 1;
+            ShowGhostAvatarEnabled = PlayerPrefs.GetInt(PrefShowGhostAvatar, 0) == 1;
             ShowSkeletonEnabled = PlayerPrefs.GetInt(PrefShowSkeleton, 1) == 1;
             UseFrontCameraEnabled = PlayerPrefs.GetInt(PrefUseFrontCamera, 1) == 1;
             GhostPlaybackSpeed = Mathf.Clamp(PlayerPrefs.GetFloat(PrefGhostSpeed, 1.0f), 0.5f, 1.5f);
@@ -1990,6 +1996,8 @@ namespace RehabTrainer.AR_UI
             ShowGhostAvatarEnabled = isOn;
             PlayerPrefs.SetInt(PrefShowGhostAvatar, isOn ? 1 : 0);
             PlayerPrefs.Save();
+            if (rotateAvatarButton != null)
+                rotateAvatarButton.gameObject.SetActive(isOn);
             OnGhostAvatarSettingChanged?.Invoke(isOn);
         }
 

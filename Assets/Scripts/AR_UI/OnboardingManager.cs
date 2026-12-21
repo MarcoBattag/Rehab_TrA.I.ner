@@ -330,6 +330,17 @@ namespace RehabTrainer.AR_UI
             if (cameraStatusText != null)
                 cameraStatusText.text = string.Empty;
 
+            // Restart CameraFrameProvider (Module 1) now that Android Camera permission is granted
+            RehabTrainer.AI.CameraFrameProvider camProvider = FindFirstObjectByType<RehabTrainer.AI.CameraFrameProvider>(FindObjectsInactive.Include);
+            if (camProvider != null)
+            {
+                if (!camProvider.gameObject.activeSelf)
+                    camProvider.gameObject.SetActive(true);
+                if (!camProvider.enabled)
+                    camProvider.enabled = true;
+                camProvider.EnsureRunning();
+            }
+
             ShowStep(2);
         }
 

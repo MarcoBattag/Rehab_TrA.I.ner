@@ -62,11 +62,10 @@ Shader "Hidden/RehabTrainer/BlazePosePreprocess"
                     return half4(0.0, 0.0, 0.0, 1.0);
                 }
 
-                // Optional horizontal / vertical mirror
+                // Optional horizontal mirror in upright screen space (selfie view)
                 if (_OrientParams.y > 0.5) uv.x = 1.0 - uv.x;
-                if (_OrientParams.z > 0.5) uv.y = 1.0 - uv.y;
 
-                // Rotate around UV center (0.5, 0.5)
+                // Rotate upright UV around center (0.5, 0.5) into raw sensor UV space
                 float angle = _OrientParams.x;
                 float s = sin(angle);
                 float c = cos(angle);
@@ -75,6 +74,9 @@ Shader "Hidden/RehabTrainer/BlazePosePreprocess"
                     centered.x * c - centered.y * s,
                     centered.x * s + centered.y * c
                 ) + 0.5;
+
+                // Optional raw sensor vertical mirror (WebCamTexture.videoVerticallyMirrored)
+                if (_OrientParams.z > 0.5) rotated.y = 1.0 - rotated.y;
 
                 if (rotated.x < 0.0 || rotated.x > 1.0 || rotated.y < 0.0 || rotated.y > 1.0)
                 {

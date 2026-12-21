@@ -41,11 +41,15 @@ namespace RehabTrainer.Math
         /// <summary>True only on the frame a repetition finishes below MinValidMatchPercent.</summary>
         public bool RepJustRejected { get; private set; }
 
+        /// <summary>True only on the frame the user returns to Start after a partial excursion without reaching Peak.</summary>
+        public bool ShallowRepJustDetected { get; private set; }
+
         public float CurrentRepAverageMatch =>
             repMatchSamples > 0 ? repMatchSum / repMatchSamples : 100f;
 
         private float repMatchSum;
         private int repMatchSamples;
+        private float peakProgressReached01;
 
         public RepCounterFSM(
             float startThresholdDeg = 155f,
@@ -81,6 +85,7 @@ namespace RehabTrainer.Math
             LastRepWasValid = true;
             RepJustCompleted = false;
             RepJustRejected = false;
+            ShallowRepJustDetected = false;
             ResetCurrentRepAccumulator();
         }
 
@@ -91,6 +96,7 @@ namespace RehabTrainer.Math
         {
             RepJustCompleted = false;
             RepJustRejected = false;
+            ShallowRepJustDetected = false;
 
             if (IsHoldExercise)
             {
@@ -108,12 +114,18 @@ namespace RehabTrainer.Math
                 ? primaryAngleDeg >= PeakThresholdDeg
                 : primaryAngleDeg <= PeakThresholdDeg;
 
+            float totalSpan = Mathf.Max(5f, Mathf.Abs(StartThresholdDeg - PeakThresholdDeg));
+            float currentProgress01 = InvertDirection
+                ? Mathf.Clamp01((primaryAngleDeg - StartThresholdDeg) / totalSpan)
+                : Mathf.Clamp01((StartThresholdDeg - primaryAngleDeg) / totalSpan);
+
             switch (CurrentState)
             {
                 case RepState.Start:
                     if (!isAtStart)
                     {
                         ResetCurrentRepAccumulator();
+                        peakProgressReached01 = currentProgress01;
                         AccumulateMatch(currentMatchPercent);
                         CurrentState = isAtPeak ? RepState.Peak : RepState.MovingToPeak;
                     }
@@ -121,13 +133,20 @@ namespace RehabTrainer.Math
 
                 case RepState.MovingToPeak:
                     AccumulateMatch(currentMatchPercent);
+                    if (currentProgress01 > peakProgressReached01)
+                        peakProgressReached01 = currentProgress01;
+
                     if (isAtPeak)
                     {
                         CurrentState = RepState.Peak;
                     }
                     else if (isAtStart)
                     {
-                        // User returned to Start before reaching Peak; cancel cleanly without counting
+                        // User returned to Start before reaching Peak; flag if they attempted a partial rep (>= 38% range)
+                        if (peakProgressReached01 >= 0.38f)
+                        {
+                            ShallowRepJustDetected = true;
+                        }
                         ResetCurrentRepAccumulator();
                         CurrentState = RepState.Start;
                     }
@@ -210,6 +229,7 @@ namespace RehabTrainer.Math
         {
             repMatchSum = 0f;
             repMatchSamples = 0;
+            peakProgressReached01 = 0f;
         }
     }
 }

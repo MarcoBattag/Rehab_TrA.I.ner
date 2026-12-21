@@ -94,6 +94,7 @@ namespace RehabTrainer.AR_UI
         private bool _hasError;
         private PoseLandmark _errorJoint;
         private bool _visible = true;
+        private bool _suppressedByGuide;
         private bool _inWorkout;
 
         private void Awake()
@@ -225,6 +226,19 @@ namespace RehabTrainer.AR_UI
             RefreshRootVisibility();
         }
 
+        /// <summary>
+        /// Temporarily hides the user's skeleton overlay while the '?' 3D Guide Modal is open
+        /// without altering the user's saved Settings toggle.
+        /// </summary>
+        public void SetGuideModalSuppressed(bool suppressed)
+        {
+            if (_suppressedByGuide == suppressed)
+                return;
+
+            _suppressedByGuide = suppressed;
+            RefreshRootVisibility();
+        }
+
         #endregion
 
         #region Initialization
@@ -313,7 +327,7 @@ namespace RehabTrainer.AR_UI
 
         private bool ShouldRender()
         {
-            return _visible && (!onlyVisibleDuringWorkout || _inWorkout);
+            return _visible && !_suppressedByGuide && (!onlyVisibleDuringWorkout || _inWorkout);
         }
 
         private void RefreshRootVisibility()

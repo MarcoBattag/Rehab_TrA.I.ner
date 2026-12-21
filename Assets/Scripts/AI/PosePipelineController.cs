@@ -85,7 +85,7 @@ namespace RehabTrainer.AI
         public PoseFrame LatestPoseFrame { get; private set; }
 
         /// <summary>Reference to the underlying Module 1 CameraFrameProvider.</summary>
-        public CameraFrameProvider CameraProvider => _cameraProvider;
+        public CameraFrameProvider CameraProvider => _cameraProvider != null ? _cameraProvider : (_cameraProvider = GetComponent<CameraFrameProvider>());
 
         /// <summary>33 hip-centered 3D landmarks in meters (Unity Y-up, prior to world origin translation).</summary>
         public Vector3[] HipCenteredLandmarks => enableSmoothing ? _smoothedHipLandmarks : _rawHipLandmarks;
@@ -181,16 +181,34 @@ namespace RehabTrainer.AI
             if (!_cameraProvider.TryConsumeNewFrame(out RenderTexture squareFrame))
                 return;
 
-            bool detected = _estimator.Estimate(
-                squareFrame,
-                out float inferenceMs,
-                _rawHipLandmarks,
-                _visibilityBuffer,
-                detectionThreshold,
-                posePresenceThreshold,
-                useRoiTracking,
-                redetectIntervalFrames,
-                compensateRoiRotation: true);
+            bool detected;
+            float inferenceMs;
+            try
+            {
+                detected = _estimator.Estimate(
+                    squareFrame,
+                    out inferenceMs,
+                    _rawHipLandmarks,
+                    _visibilityBuffer,
+                    detectionThreshold,
+                    posePresenceThreshold,
+                    useRoiTracking,
+                    redetectIntervalFrames,
+                    compensateRoiRotation: true);
+            }
+            catch (Exception ex)
+            {
+                if (_estimator != null && _estimator.UsedGpu)
+                {
+                    Debug.LogWarning($"[PosePipelineController] Runtime GPU inference failed on device ({ex.Message}); switching automatically to CPU backend.");
+                    SetPreferGpu(false);
+                }
+                else
+                {
+                    Debug.LogError($"[PosePipelineController] Pose estimation error: {ex.Message}");
+                }
+                return;
+            }
 
             _smoothedInferenceMs = _smoothedInferenceMs <= 0.01f
                 ? inferenceMs
@@ -323,7 +341,10 @@ namespace RehabTrainer.AI
 
                 if (skeletonOrigin != null)
                 {
-                    outWorld[i] = skeletonOrigin.TransformPoint(local);
+                    // Use only skeletonOrigin.position (not rotation) because BlazePose landmarks
+                    // are already in camera-aligned Unity space (+X right, +Y up, +Z away).
+                    // Applying GhostAvatar's 180° Y rotation would mirror left/right and front/back.
+                    outWorld[i] = skeletonOrigin.position + local;
                 }
                 else
                 {

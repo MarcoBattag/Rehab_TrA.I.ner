@@ -112,7 +112,7 @@ namespace RehabTrainer.Editor
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1080f, 1920f);
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-            scaler.matchWidthOrHeight = 0.5f;
+            scaler.matchWidthOrHeight = 0f; // Match Width so 20:9 tall phones never clip left/right edges
 
             WorkoutUIManager uiManager = canvasGo.AddComponent<WorkoutUIManager>();
             UIAnimationFX animationFX = canvasGo.AddComponent<UIAnimationFX>();
@@ -758,8 +758,8 @@ namespace RehabTrainer.Editor
             sr.content = cRt;
             listContainer = content.transform;
 
-            // Template Card
-            cardTemplate = CreateCard("SavedCircuitCardTemplate", content.transform, sprites.card, ColorWhiteCard, new Vector2(960f, 310f));
+            // Template Card (no Shadow inside ScrollView for smooth 60fps scrolling on mobile)
+            cardTemplate = CreateCard("SavedCircuitCardTemplate", content.transform, sprites.card, ColorWhiteCard, new Vector2(960f, 310f), addShadow: false);
 
             GameObject hRow = CreateUIObject("HeaderRow", cardTemplate.transform);
             RectTransform hrRt = hRow.GetComponent<RectTransform>();
@@ -952,13 +952,16 @@ namespace RehabTrainer.Editor
             mRt.pivot = new Vector2(0f, 0.5f);
             mRt.anchoredPosition = Vector2.zero;
 
-            valueText = CreateTMPText("ValueText", ctrlRow.transform, defaultVal, 48, FontStyles.Bold, ColorDarkText, TextAlignmentOptions.Center);
+            valueText = CreateTMPText("ValueText", ctrlRow.transform, defaultVal, 42, FontStyles.Bold, ColorDarkText, TextAlignmentOptions.Center);
+            valueText.enableAutoSizing = true;
+            valueText.fontSizeMin = 24f;
+            valueText.fontSizeMax = 44f;
             RectTransform vRt = valueText.rectTransform;
             vRt.anchorMin = new Vector2(0.5f, 0.5f);
             vRt.anchorMax = new Vector2(0.5f, 0.5f);
             vRt.pivot = new Vector2(0.5f, 0.5f);
             vRt.anchoredPosition = Vector2.zero;
-            vRt.sizeDelta = new Vector2(260f, 74f);
+            vRt.sizeDelta = new Vector2(330f, 68f);
 
             plusBtn = CreateCircleIconButton("PlusBtn", ctrlRow.transform, "+", 52, MintStart, MintEnd, Color.white, sprites.circle, 86f);
             RectTransform pRt = plusBtn.GetComponent<RectTransform>();
@@ -1070,6 +1073,7 @@ namespace RehabTrainer.Editor
             rotRt.anchorMax = new Vector2(1f, 1f);
             rotRt.pivot = new Vector2(1f, 1f);
             rotRt.anchoredPosition = new Vector2(-36f, -230f);
+            rotateAvatarButton.gameObject.SetActive(false); // Shown only when user enables live Ghost Avatar in Settings
 
             // --- Correction Banner (Pill) ---
             correctionBanner = CreateUIObject("CorrectionBanner", panel.transform);
@@ -1647,8 +1651,8 @@ namespace RehabTrainer.Editor
             StretchWithPadding(dpTxt.rectTransform, 16f, 4f);
             dateHeaderTemplate.SetActive(false);
 
-            // Template Card
-            resultCardTemplate = CreateCard("ResultCardTemplate", contentGo.transform, sprites.card, ColorWhiteCard, new Vector2(960f, 230f));
+            // Template Card (no Shadow inside ScrollView for smooth 60fps scrolling on mobile)
+            resultCardTemplate = CreateCard("ResultCardTemplate", contentGo.transform, sprites.card, ColorWhiteCard, new Vector2(960f, 230f), addShadow: false);
 
             GameObject headerRow = CreateUIObject("HeaderRow", resultCardTemplate.transform);
             RectTransform hrRt = headerRow.GetComponent<RectTransform>();
@@ -1771,6 +1775,7 @@ namespace RehabTrainer.Editor
             showCorrectionBannerToggle = CreateToggleRow("Toggle_CorrectionBanner", listGo.transform, "Banner Correzioni Posturali", sprites);
             audioFeedbackToggle        = CreateToggleRow("Toggle_AudioFeedback",    listGo.transform, "Feedback Audio",              sprites);
             showGhostAvatarToggle      = CreateToggleRow("Toggle_GhostAvatar",      listGo.transform, "Mostra Ghost Avatar 3D",      sprites);
+            showGhostAvatarToggle.isOn = false; // Default OFF during live workout (always shown inside '?' 3D Guide)
             showSkeletonToggle         = CreateToggleRow("Toggle_Skeleton",         listGo.transform, "Mostra Scheletro 3D",         sprites);
             useFrontCameraToggle       = CreateToggleRow("Toggle_FrontCamera",      listGo.transform, "Usa Fotocamera Frontale",     sprites);
 
@@ -2449,7 +2454,7 @@ namespace RehabTrainer.Editor
                 Directory.CreateDirectory(SpritesFolder);
 
             Sprite pill = EnsureRoundedSprite($"{SpritesFolder}/PillSprite.png", 256, 128, 63f, new Vector4(64f, 0f, 64f, 0f));
-            Sprite card = EnsureRoundedSprite($"{SpritesFolder}/CardSprite.png", 128, 128, 30f, new Vector4(36f, 36f, 36f, 36f));
+            Sprite card = EnsureRoundedSprite($"{SpritesFolder}/CardSprite.png", 256, 256, 36f, new Vector4(48f, 48f, 48f, 48f), forceRegenerateIfSmaller: true);
             Sprite circle = EnsureRoundedSprite($"{SpritesFolder}/CircleSprite.png", 128, 128, 63f, Vector4.zero);
             Sprite star = EnsureStarSprite($"{SpritesFolder}/StarSprite.png", 128);
 
@@ -2472,6 +2477,7 @@ namespace RehabTrainer.Editor
                 bool dirty = false;
                 if (importer.textureType != TextureImporterType.Sprite) { importer.textureType = TextureImporterType.Sprite; dirty = true; }
                 if (importer.mipmapEnabled) { importer.mipmapEnabled = false; dirty = true; }
+                if (importer.textureCompression != TextureImporterCompression.Uncompressed) { importer.textureCompression = TextureImporterCompression.Uncompressed; dirty = true; }
                 if (dirty) importer.SaveAndReimport();
             }
 
@@ -2549,9 +2555,17 @@ namespace RehabTrainer.Editor
             return minDist;
         }
 
-        private static Sprite EnsureRoundedSprite(string assetPath, int width, int height, float radius, Vector4 border)
+        private static Sprite EnsureRoundedSprite(string assetPath, int width, int height, float radius, Vector4 border, bool forceRegenerateIfSmaller = false)
         {
-            if (!File.Exists(assetPath))
+            bool needsGenerate = !File.Exists(assetPath);
+            if (!needsGenerate && forceRegenerateIfSmaller)
+            {
+                Texture2D existing = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+                if (existing != null && (existing.width < width || existing.height < height))
+                    needsGenerate = true;
+            }
+
+            if (needsGenerate)
             {
                 Texture2D tex = GenerateRoundedRectTexture(width, height, radius);
                 File.WriteAllBytes(assetPath, tex.EncodeToPNG());
@@ -2563,23 +2577,11 @@ namespace RehabTrainer.Editor
             if (importer != null)
             {
                 bool dirty = false;
-                if (importer.textureType != TextureImporterType.Sprite)
-                {
-                    importer.textureType = TextureImporterType.Sprite;
-                    dirty = true;
-                }
-                if (importer.spriteBorder != border)
-                {
-                    importer.spriteBorder = border;
-                    dirty = true;
-                }
-                if (importer.mipmapEnabled)
-                {
-                    importer.mipmapEnabled = false;
-                    dirty = true;
-                }
-                if (dirty)
-                    importer.SaveAndReimport();
+                if (importer.textureType != TextureImporterType.Sprite) { importer.textureType = TextureImporterType.Sprite; dirty = true; }
+                if (importer.spriteBorder != border) { importer.spriteBorder = border; dirty = true; }
+                if (importer.mipmapEnabled) { importer.mipmapEnabled = false; dirty = true; }
+                if (importer.textureCompression != TextureImporterCompression.Uncompressed) { importer.textureCompression = TextureImporterCompression.Uncompressed; dirty = true; }
+                if (dirty) importer.SaveAndReimport();
             }
 
             Sprite loaded = AssetDatabase.LoadAssetAtPath<Sprite>(assetPath);
@@ -2692,9 +2694,10 @@ namespace RehabTrainer.Editor
             GameObject card = CreateUIObject(name, parent);
             card.GetComponent<RectTransform>().sizeDelta = size;
 
+            // Clean crisp rectangular card (avoids 9-slice distortion across different mobile aspect ratios)
             Image img = card.AddComponent<Image>();
-            img.sprite = cardSprite;
-            img.type = Image.Type.Sliced;
+            img.sprite = null;
+            img.type = Image.Type.Simple;
             img.color = color;
 
             if (addShadow)
@@ -3022,7 +3025,11 @@ namespace RehabTrainer.Editor
             StretchWithPadding(handleArea.GetComponent<RectTransform>(), 28f, 0f);
 
             GameObject handleGo = CreateUIObject("Handle", handleArea.transform);
-            handleGo.GetComponent<RectTransform>().sizeDelta = new Vector2(58f, 58f);
+            RectTransform hRt = handleGo.GetComponent<RectTransform>();
+            hRt.anchorMin = new Vector2(0.5f, 0.5f);
+            hRt.anchorMax = new Vector2(0.5f, 0.5f);
+            hRt.pivot = new Vector2(0.5f, 0.5f);
+            hRt.sizeDelta = new Vector2(54f, 54f);
             Image handleImg = handleGo.AddComponent<Image>();
             handleImg.sprite = sprites.circle;
             handleImg.color = ColorWhiteCard;

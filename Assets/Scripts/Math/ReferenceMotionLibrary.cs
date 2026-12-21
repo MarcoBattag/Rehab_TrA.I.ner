@@ -1,0 +1,574 @@
+using System.Collections.Generic;
+using UnityEngine;
+using RehabTrainer.Core;
+
+namespace RehabTrainer.Math
+{
+    /// <summary>
+    /// Single phase snapshot of an exercise's ideal reference movement stored in memory.
+    /// Positions are stored both as a canonical <see cref="PoseFrame"/> (for arbitrary joint angle queries)
+    /// and as torso-normalized, body-aligned vectors (invariant to user height, camera distance, and room yaw).
+    /// </summary>
+    public struct ReferencePoseSample
+    {
+        public float normalizedTime;
+        public float primaryAngleDeg;
+        public PoseFrame canonicalFrame;
+        public Vector3[] normalizedRelPositions;
+        public bool[] validMask;
+    }
+
+    /// <summary>
+    /// Full speed-independent trajectory of an exercise baked once from the reference Avatar Animator
+    /// and cached in memory.
+    /// </summary>
+    public sealed class ReferenceExerciseMotion
+    {
+        public ExerciseType Exercise { get; }
+        public ReferencePoseSample[] Samples { get; }
+        public float MinPrimaryAngleDeg { get; }
+        public float MaxPrimaryAngleDeg { get; }
+
+        public bool IsValid => Samples != null && Samples.Length > 0;
+
+        public ReferenceExerciseMotion(
+            ExerciseType exercise,
+            ReferencePoseSample[] samples,
+            float minAngle,
+            float maxAngle)
+        {
+            Exercise = exercise;
+            Samples = samples;
+            MinPrimaryAngleDeg = minAngle;
+            MaxPrimaryAngleDeg = maxAngle;
+        }
+    }
+
+    /// <summary>
+    /// Samples and caches the Ghost Avatar's base exercise animations into memory so posture evaluation
+    /// compares the patient against the ideal movement phase (0%..100%) rather than the live on-screen
+    /// Animator clock. Patients in rehabilitation can therefore move at their own natural pace.
+    /// </summary>
+    public sealed class ReferenceMotionLibrary
+    {
+        private const int DefaultSampleCount = 48;
+        private const float CanonicalTorsoLengthMeters = 0.50f;
+        private const float DepthErrorWeight = 0.50f; // Down-weights noisy monocular Z depth vs X/Y screen plane
+        private static readonly int ExerciseIndexParamHash = Animator.StringToHash("ExerciseIndex");
+
+        private readonly Dictionary<ExerciseType, ReferenceExerciseMotion> _cache =
+            new Dictionary<ExerciseType, ReferenceExerciseMotion>();
+
+        // Reusable scratch buffers for zero-allocation runtime comparison
+        private readonly Vector3[] _userNormalizedScratch = new Vector3[PoseFrame.LandmarkCount];
+        private readonly bool[] _userValidScratch = new bool[PoseFrame.LandmarkCount];
+
+        public void Clear()
+        {
+            _cache.Clear();
+        }
+
+        public bool HasMotion(ExerciseType exercise)
+        {
+            return _cache.TryGetValue(exercise, out ReferenceExerciseMotion motion) && motion != null && motion.IsValid;
+        }
+
+        public bool TryGetOrBakeMotion(
+            ExerciseType exercise,
+            Animator sourceAnimator,
+            ExerciseRuntimeSettings settings,
+            out ReferenceExerciseMotion motion)
+        {
+            if (_cache.TryGetValue(exercise, out motion) && motion != null && motion.IsValid)
+            {
+                return true;
+            }
+
+            if (sourceAnimator == null || settings == null)
+            {
+                motion = null;
+                return false;
+            }
+
+            motion = BakeFromAnimator(sourceAnimator, exercise, settings);
+            if (motion != null && motion.IsValid)
+            {
+                _cache[exercise] = motion;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Finds the reference pose sample in memory that best matches the user's current movement phase
+        /// (independent of execution speed or Animator time).
+        /// </summary>
+        public bool TryFindBestPhaseSample(
+            ReferenceExerciseMotion motion,
+            float userPrimaryAngleDeg,
+            in PoseFrame userFrame,
+            float minVisibility,
+            out ReferencePoseSample bestSample,
+            out int bestSampleIndex)
+        {
+            bestSample = default;
+            bestSampleIndex = -1;
+
+            if (motion == null || !motion.IsValid)
+                return false;
+
+            ReferencePoseSample[] samples = motion.Samples;
+
+            // Step 1: Find the closest primary joint angle in the cached trajectory
+            float minAngleDiff = float.MaxValue;
+            int closestAngleIdx = 0;
+
+            for (int i = 0; i < samples.Length; i++)
+            {
+                float diff = Mathf.Abs(samples[i].primaryAngleDeg - userPrimaryAngleDeg);
+                if (diff < minAngleDiff)
+                {
+                    minAngleDiff = diff;
+                    closestAngleIdx = i;
+                }
+            }
+
+            // Step 2: Refine among all samples within +/- 10° of the best primary angle
+            // (disambiguates eccentric descent vs concentric ascent phases cleanly)
+            bool hasUserCanonical = TryBuildNormalizedBodySpace(
+                in userFrame,
+                minVisibility,
+                _userNormalizedScratch,
+                _userValidScratch,
+                out _,
+                out _,
+                out _);
+
+            if (!hasUserCanonical)
+            {
+                bestSampleIndex = closestAngleIdx;
+                bestSample = samples[closestAngleIdx];
+                return true;
+            }
+
+            float angleWindow = minAngleDiff + 10f;
+            float bestCost = float.MaxValue;
+            int chosenIdx = closestAngleIdx;
+
+            for (int i = 0; i < samples.Length; i++)
+            {
+                float angleDiff = Mathf.Abs(samples[i].primaryAngleDeg - userPrimaryAngleDeg);
+                if (angleDiff > angleWindow)
+                    continue;
+
+                float poseDist = ComputeQuickNormalizedDistance(samples[i], _userNormalizedScratch, _userValidScratch);
+                float totalCost = (angleDiff * 0.008f) + poseDist;
+                if (totalCost < bestCost)
+                {
+                    bestCost = totalCost;
+                    chosenIdx = i;
+                }
+            }
+
+            bestSampleIndex = chosenIdx;
+            bestSample = samples[chosenIdx];
+            return true;
+        }
+
+        /// <summary>
+        /// Computes torso-normalized, yaw-invariant 3D deviation (in canonical millimeters) between
+        /// the user's current pose and the phase-matched reference pose in memory, returning the
+        /// worst offending joint and its 3D correction direction rotated back into user world space.
+        /// </summary>
+        public float ComputePhaseDeviationMm(
+            in PoseFrame userFrame,
+            in ReferencePoseSample refSample,
+            PoseLandmark[] trackedJoints,
+            float minVisibility,
+            out PoseLandmark worstJoint,
+            out Vector3 worstWorldCorrectionDir,
+            out float worstJointDeviationMm)
+        {
+            worstJoint = PoseLandmark.LeftKnee;
+            worstWorldCorrectionDir = Vector3.zero;
+            worstJointDeviationMm = 0f;
+
+            if (!TryBuildNormalizedBodySpace(
+                    in userFrame,
+                    minVisibility,
+                    _userNormalizedScratch,
+                    _userValidScratch,
+                    out Vector3 bodyRight,
+                    out Vector3 bodyUp,
+                    out Vector3 bodyForward))
+            {
+                return 0f;
+            }
+
+            if (trackedJoints == null || trackedJoints.Length == 0)
+                trackedJoints = PoseMathUtils.DefaultTrackedJoints;
+
+            float sumMm = 0f;
+            int count = 0;
+
+            for (int i = 0; i < trackedJoints.Length; i++)
+            {
+                PoseLandmark joint = trackedJoints[i];
+                int idx = (int)joint;
+
+                if (!_userValidScratch[idx] || refSample.validMask == null || !refSample.validMask[idx])
+                    continue;
+
+                Vector3 userLocal = _userNormalizedScratch[idx];
+                Vector3 refLocal = refSample.normalizedRelPositions[idx];
+                Vector3 deltaLocal = refLocal - userLocal;
+
+                // Down-weight monocular depth noise (local Z) so phone camera depth jitter does not penalize good form
+                Vector3 weightedDelta = new Vector3(deltaLocal.x, deltaLocal.y, deltaLocal.z * DepthErrorWeight);
+                float distMm = weightedDelta.magnitude * 1000f;
+
+                sumMm += distMm;
+                count++;
+
+                if (distMm > worstJointDeviationMm)
+                {
+                    worstJointDeviationMm = distMm;
+                    worstJoint = joint;
+
+                    // Transform canonical body-local correction vector back to user world space
+                    Vector3 worldDelta = (bodyRight * deltaLocal.x)
+                                       + (bodyUp * deltaLocal.y)
+                                       + (bodyForward * (deltaLocal.z * DepthErrorWeight));
+                    worstWorldCorrectionDir = worldDelta.sqrMagnitude > 1e-8f ? worldDelta.normalized : Vector3.zero;
+                }
+            }
+
+            return count > 0 ? sumMm / count : 0f;
+        }
+
+        /// <summary>
+        /// Computes the world-space correction vector for a specific joint toward the phase-matched reference pose.
+        /// </summary>
+        public Vector3 GetWorldCorrectionForJoint(
+            in PoseFrame userFrame,
+            in ReferencePoseSample refSample,
+            PoseLandmark joint,
+            float minVisibility)
+        {
+            int idx = (int)joint;
+            if (refSample.validMask == null || !refSample.validMask[idx])
+                return Vector3.zero;
+
+            if (!TryBuildNormalizedBodySpace(
+                    in userFrame,
+                    minVisibility,
+                    _userNormalizedScratch,
+                    _userValidScratch,
+                    out Vector3 bodyRight,
+                    out Vector3 bodyUp,
+                    out Vector3 bodyForward))
+            {
+                return Vector3.zero;
+            }
+
+            if (!_userValidScratch[idx])
+                return Vector3.zero;
+
+            Vector3 deltaLocal = refSample.normalizedRelPositions[idx] - _userNormalizedScratch[idx];
+            Vector3 worldDelta = (bodyRight * deltaLocal.x)
+                               + (bodyUp * deltaLocal.y)
+                               + (bodyForward * (deltaLocal.z * DepthErrorWeight));
+            return worldDelta.sqrMagnitude > 1e-8f ? worldDelta.normalized : Vector3.zero;
+        }
+
+        private static ReferenceExerciseMotion BakeFromAnimator(
+            Animator animator,
+            ExerciseType exercise,
+            ExerciseRuntimeSettings settings)
+        {
+            if (animator == null || !animator.isHuman || animator.runtimeAnimatorController == null)
+                return null;
+
+            string stateName = GetAnimatorStateName(exercise);
+            int stateHash = Animator.StringToHash(stateName);
+
+            // Temporarily ensure the Animator hierarchy is active so Mecanim evaluates bone transforms synchronously,
+            // then restore exact active states before Unity renders the frame (zero visual flicker).
+            List<GameObject> temporarilyActivated = new List<GameObject>(4);
+            Transform cursor = animator.transform;
+            while (cursor != null)
+            {
+                if (!cursor.gameObject.activeSelf)
+                {
+                    temporarilyActivated.Add(cursor.gameObject);
+                }
+                cursor = cursor.parent;
+            }
+
+            for (int i = temporarilyActivated.Count - 1; i >= 0; i--)
+            {
+                temporarilyActivated[i].SetActive(true);
+            }
+
+            bool prevAnimatorEnabled = animator.enabled;
+            float prevSpeed = animator.speed;
+            AnimatorCullingMode prevCulling = animator.cullingMode;
+
+            var validSamples = new List<ReferencePoseSample>(DefaultSampleCount);
+            float minAngle = float.MaxValue;
+            float maxAngle = float.MinValue;
+
+            try
+            {
+                animator.enabled = true;
+                animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                animator.speed = 0f;
+
+                if (HasIntParameter(animator, ExerciseIndexParamHash))
+                {
+                    animator.SetInteger(ExerciseIndexParamHash, (int)exercise);
+                }
+
+                // Pre-warm Mecanim into target state once so AnyState transitions settle before sampling normalized times
+                animator.Play(stateHash, 0, 0f);
+                animator.Update(0.001f);
+
+                PoseFrame rawFrame = PoseFrame.CreateEmpty();
+
+                for (int s = 0; s < DefaultSampleCount; s++)
+                {
+                    float normTime = (float)s / DefaultSampleCount;
+                    animator.Play(stateHash, 0, normTime);
+                    animator.Update(0f);
+
+                    if (!AnimatorPoseExtractor.Extract(animator, ref rawFrame))
+                        continue;
+
+                    if (!PoseMathUtils.TryCalculateBilateralPrimaryAngle(
+                            in rawFrame,
+                            settings.PrimaryJointA,
+                            settings.PrimaryJointB,
+                            settings.PrimaryJointC,
+                            out float primaryDeg,
+                            0.4f))
+                    {
+                        continue;
+                    }
+
+                    var normPositions = new Vector3[PoseFrame.LandmarkCount];
+                    var mask = new bool[PoseFrame.LandmarkCount];
+                    if (!TryBuildNormalizedBodySpace(
+                            in rawFrame,
+                            0.4f,
+                            normPositions,
+                            mask,
+                            out _,
+                            out _,
+                            out _))
+                    {
+                        continue;
+                    }
+
+                    // Deep-copy landmarks & visibility into canonicalFrame for angle rule queries
+                    PoseFrame snapshotFrame = PoseFrame.CreateEmpty();
+                    snapshotFrame.isDetected = true;
+                    for (int k = 0; k < PoseFrame.LandmarkCount; k++)
+                    {
+                        snapshotFrame.landmarks[k] = normPositions[k];
+                        snapshotFrame.visibility[k] = mask[k] ? 1f : 0f;
+                    }
+
+                    if (primaryDeg < minAngle) minAngle = primaryDeg;
+                    if (primaryDeg > maxAngle) maxAngle = primaryDeg;
+
+                    validSamples.Add(new ReferencePoseSample
+                    {
+                        normalizedTime = normTime,
+                        primaryAngleDeg = primaryDeg,
+                        canonicalFrame = snapshotFrame,
+                        normalizedRelPositions = normPositions,
+                        validMask = mask
+                    });
+                }
+
+                // Reset Animator cleanly to start of active exercise
+                animator.Play(stateHash, 0, 0f);
+                animator.Update(0f);
+            }
+            finally
+            {
+                animator.cullingMode = prevCulling;
+                animator.speed = prevSpeed;
+                animator.enabled = prevAnimatorEnabled;
+
+                for (int i = 0; i < temporarilyActivated.Count; i++)
+                {
+                    temporarilyActivated[i].SetActive(false);
+                }
+            }
+
+            if (validSamples.Count == 0)
+                return null;
+
+            Debug.Log($"[ReferenceMotionLibrary] Movimento base '{exercise}' salvato in memoria ({validSamples.Count} pose di fase, angolo {minAngle:F0}°..{maxAngle:F0}°).");
+            return new ReferenceExerciseMotion(exercise, validSamples.ToArray(), minAngle, maxAngle);
+        }
+
+        /// <summary>
+        /// Converts any 3D PoseFrame into a body-centered, torso-scaled, yaw-aligned canonical coordinate frame:
+        /// - Origin = MidHip
+        /// - Scale = CanonicalTorsoLengthMeters / |MidShoulder - MidHip|
+        /// - Axes: +Y = world up (or spine axis when horizontal, e.g. Plank/Push-Up!),
+        ///         +X = lateral Left-to-Right body axis,
+        ///         +Z = body facing direction.
+        /// Works identically for standing exercises (Squat, Kettlebell, Snatch) and floor exercises (Push-Up, Plank, Sit-ups).
+        /// </summary>
+        private static bool TryBuildNormalizedBodySpace(
+            in PoseFrame frame,
+            float minVisibility,
+            Vector3[] outLocalPositions,
+            bool[] outValidMask,
+            out Vector3 axisX,
+            out Vector3 axisY,
+            out Vector3 axisZ)
+        {
+            axisX = Vector3.right;
+            axisY = Vector3.up;
+            axisZ = Vector3.forward;
+
+            if (!frame.IsValid || !PoseMathUtils.TryGetMidHip(in frame, out Vector3 midHip, minVisibility))
+                return false;
+
+            bool hasLS = frame.GetVisibility(PoseLandmark.LeftShoulder) >= minVisibility;
+            bool hasRS = frame.GetVisibility(PoseLandmark.RightShoulder) >= minVisibility;
+            bool hasLH = frame.GetVisibility(PoseLandmark.LeftHip) >= minVisibility;
+            bool hasRH = frame.GetVisibility(PoseLandmark.RightHip) >= minVisibility;
+
+            Vector3 midShoulder;
+            if (hasLS && hasRS)
+                midShoulder = (frame.GetLandmark(PoseLandmark.LeftShoulder) + frame.GetLandmark(PoseLandmark.RightShoulder)) * 0.5f;
+            else if (hasLS)
+                midShoulder = frame.GetLandmark(PoseLandmark.LeftShoulder);
+            else if (hasRS)
+                midShoulder = frame.GetLandmark(PoseLandmark.RightShoulder);
+            else
+                return false;
+
+            Vector3 spineVec = midShoulder - midHip;
+            float torsoLen = spineVec.magnitude;
+            if (torsoLen < 0.08f)
+                return false;
+
+            float scale = CanonicalTorsoLengthMeters / torsoLen;
+
+            // Lateral vector from anatomical Right side toward anatomical Left side
+            Vector3 lateral = Vector3.zero;
+            if (hasLS && hasRS)
+                lateral += (frame.GetLandmark(PoseLandmark.LeftShoulder) - frame.GetLandmark(PoseLandmark.RightShoulder));
+            if (hasLH && hasRH)
+                lateral += (frame.GetLandmark(PoseLandmark.LeftHip) - frame.GetLandmark(PoseLandmark.RightHip));
+
+            // Build orthonormal basis that handles BOTH upright standing AND horizontal floor exercises (Push-Up/Plank)
+            Vector3 spineDir = spineVec / torsoLen;
+            bool isMostlyHorizontal = Mathf.Abs(Vector3.Dot(spineDir, Vector3.up)) < 0.55f;
+
+            if (!isMostlyHorizontal)
+            {
+                // Upright / seated exercises: lock +Y to gravity (Vector3.up) so torso lean forward/back is preserved!
+                axisY = Vector3.up;
+                Vector3 horizLateral = Vector3.ProjectOnPlane(lateral, axisY);
+                if (horizLateral.sqrMagnitude > 1e-5f)
+                {
+                    axisX = horizLateral.normalized;
+                }
+                else
+                {
+                    Vector3 fallbackLat = Vector3.Cross(axisY, spineDir);
+                    axisX = fallbackLat.sqrMagnitude > 1e-5f ? fallbackLat.normalized : Vector3.right;
+                }
+                axisZ = Vector3.Cross(axisX, axisY).normalized;
+            }
+            else
+            {
+                // Horizontal exercises (Push-Up, Plank, supine Sit-up): +Z along spine toward head, +Y against gravity
+                axisZ = spineDir;
+                Vector3 upProj = Vector3.ProjectOnPlane(Vector3.up, axisZ);
+                axisY = upProj.sqrMagnitude > 1e-5f ? upProj.normalized : Vector3.up;
+                axisX = Vector3.Cross(axisY, axisZ).normalized;
+                if (lateral.sqrMagnitude > 1e-5f && Vector3.Dot(axisX, lateral) < 0f)
+                {
+                    axisX = -axisX;
+                }
+            }
+
+            for (int i = 0; i < PoseFrame.LandmarkCount; i++)
+            {
+                if (frame.visibility[i] < minVisibility)
+                {
+                    outValidMask[i] = false;
+                    outLocalPositions[i] = Vector3.zero;
+                    continue;
+                }
+
+                Vector3 rel = (frame.landmarks[i] - midHip) * scale;
+                outLocalPositions[i] = new Vector3(
+                    Vector3.Dot(rel, axisX),
+                    Vector3.Dot(rel, axisY),
+                    Vector3.Dot(rel, axisZ));
+                outValidMask[i] = true;
+            }
+
+            return true;
+        }
+
+        private static float ComputeQuickNormalizedDistance(
+            in ReferencePoseSample sample,
+            Vector3[] userNorm,
+            bool[] userValid)
+        {
+            PoseLandmark[] joints = PoseMathUtils.DefaultTrackedJoints;
+            float sum = 0f;
+            int count = 0;
+
+            for (int i = 0; i < joints.Length; i++)
+            {
+                int idx = (int)joints[i];
+                if (!userValid[idx] || !sample.validMask[idx])
+                    continue;
+
+                Vector3 d = sample.normalizedRelPositions[idx] - userNorm[idx];
+                d.z *= DepthErrorWeight;
+                sum += d.magnitude;
+                count++;
+            }
+
+            return count > 0 ? sum / count : 1f;
+        }
+
+        private static string GetAnimatorStateName(ExerciseType exercise)
+        {
+            switch (exercise)
+            {
+                case ExerciseType.AirSquat:        return "Squat";
+                case ExerciseType.PushUp:          return "Push Up";
+                case ExerciseType.Plank:           return "Plank";
+                case ExerciseType.Situps:          return "Situps";
+                case ExerciseType.KettlebellSwing: return "KettlebellSwing";
+                case ExerciseType.Snatch:          return "Snatch";
+                default:                           return "Squat";
+            }
+        }
+
+        private static bool HasIntParameter(Animator animator, int paramHash)
+        {
+            AnimatorControllerParameter[] parameters = animator.parameters;
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                if (parameters[i].nameHash == paramHash && parameters[i].type == AnimatorControllerParameterType.Int)
+                    return true;
+            }
+            return false;
+        }
+    }
+}

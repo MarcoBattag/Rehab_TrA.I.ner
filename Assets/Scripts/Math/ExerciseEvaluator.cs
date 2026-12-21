@@ -54,16 +54,18 @@ namespace RehabTrainer.Math
         private ExerciseRuntimeSettings activeSettings;
         private RepCounterFSM repCounter;
         private JitterTracker jitterTracker;
-        private PoseFrame ghostFrame;
+        private readonly ReferenceMotionLibrary referenceLibrary = new ReferenceMotionLibrary();
 
         private float rejectedNoticeTimer;
-        private const float RejectedNoticeDurationSec = 1.5f;
+        private float shallowRepNoticeTimer;
+        private float smoothedMatchPercent = 100f;
+        private bool matchPercentInitialized;
+        private const float RejectedNoticeDurationSec = 1.8f;
 
         private void Awake()
         {
             jitterTracker = new JitterTracker(jitterWindowFrames);
             repCounter = new RepCounterFSM();
-            ghostFrame = PoseFrame.CreateEmpty();
 
             ApplyExerciseSettings(ResolveSettings(activeExercise));
         }
@@ -109,16 +111,28 @@ namespace RehabTrainer.Math
         }
 
         /// <summary>
-        /// Switches the reference Ghost Avatar at runtime (e.g. toggling between Y Bot male and X Bot female).
+        /// Assigns the reference Humanoid Animator (Y Bot / X Bot) used to bake the base exercise motion into memory.
+        /// Evaluation at runtime uses the cached reference motion rather than the live Animator clock.
         /// </summary>
         public void SetGhostAnimator(Animator newGhostAnimator, Material newGhostMaterial = null)
         {
             ResetGhostMaterialHighlight();
+            bool animatorChanged = ghostAnimator != newGhostAnimator;
             ghostAnimator = newGhostAnimator;
 
             if (newGhostMaterial != null)
             {
                 ghostMaterial = newGhostMaterial;
+            }
+
+            if (animatorChanged)
+            {
+                referenceLibrary.Clear();
+            }
+
+            if (ghostAnimator != null && activeSettings != null)
+            {
+                referenceLibrary.TryGetOrBakeMotion(activeSettings.ExerciseType, ghostAnimator, activeSettings, out _);
             }
         }
 
@@ -130,6 +144,9 @@ namespace RehabTrainer.Math
             repCounter?.Reset();
             jitterTracker?.Reset();
             rejectedNoticeTimer = 0f;
+            shallowRepNoticeTimer = 0f;
+            smoothedMatchPercent = 100f;
+            matchPercentInitialized = false;
             currentFsmState = repCounter != null ? repCounter.CurrentState : RepState.Start;
             lastRepAverageMatch = 100f;
             currentFeedback = ExerciseFeedback.Default(activeExercise);
@@ -138,8 +155,8 @@ namespace RehabTrainer.Math
         }
 
         /// <summary>
-        /// Evaluates a single user <see cref="PoseFrame"/> against the active exercise rules and Ghost Avatar,
-        /// updates the RepCounterFSM and Ghost Shader, and fires <see cref="OnFeedbackUpdated"/>.
+        /// Evaluates a single user <see cref="PoseFrame"/> against the phase-aligned reference motion saved in memory
+        /// and active biomechanical rules (completely independent of on-screen Ghost Avatar timing/speed).
         /// </summary>
         public void EvaluatePose(PoseFrame userFrame)
         {
@@ -153,10 +170,16 @@ namespace RehabTrainer.Math
                 rejectedNoticeTimer = Mathf.Max(0f, rejectedNoticeTimer - Time.deltaTime);
             }
 
+            if (shallowRepNoticeTimer > 0f)
+            {
+                shallowRepNoticeTimer = Mathf.Max(0f, shallowRepNoticeTimer - Time.deltaTime);
+            }
+
             if (!userFrame.IsValid)
             {
                 jitterTracker.Reset();
                 ResetGhostMaterialHighlight();
+                matchPercentInitialized = false;
 
                 currentFeedback = ExerciseFeedback.Default(activeSettings.ExerciseType);
                 currentFeedback.repCount = repCounter.RepCount;
@@ -167,10 +190,46 @@ namespace RehabTrainer.Math
                 return;
             }
 
-            // 1. Sample Ghost Avatar reference pose (if assigned)
-            bool hasGhost = ghostAnimator != null && AnimatorPoseExtractor.Extract(ghostAnimator, ref ghostFrame);
+            // 1. Compute user's bilateral primary joint angle (works frontally and from left/right profile)
+            bool hasPrimaryAngle = PoseMathUtils.TryCalculateBilateralPrimaryAngle(
+                in userFrame,
+                activeSettings.PrimaryJointA,
+                activeSettings.PrimaryJointB,
+                activeSettings.PrimaryJointC,
+                out float measuredPrimaryAngleDeg,
+                minLandmarkVisibility);
 
-            // 2. Evaluate biomechanical angle rules
+            if (hasPrimaryAngle)
+            {
+                primaryJointAngleDeg = measuredPrimaryAngleDeg;
+            }
+
+            // 2. Query the cached base motion in memory at the user's CURRENT movement phase (speed-independent!)
+            bool hasRefMotion = referenceLibrary.TryGetOrBakeMotion(
+                activeSettings.ExerciseType,
+                ghostAnimator,
+                activeSettings,
+                out ReferenceExerciseMotion refMotion);
+
+            ReferencePoseSample refSample = default;
+            bool hasPhaseSample = hasRefMotion &&
+                                  referenceLibrary.TryFindBestPhaseSample(
+                                      refMotion,
+                                      primaryJointAngleDeg,
+                                      in userFrame,
+                                      minLandmarkVisibility,
+                                      out refSample,
+                                      out _);
+
+            // Normalized phase [0 = Start .. 1 = Peak] used as clean fallback if no Animator exists in scene
+            float phaseSpan = Mathf.Max(5f, Mathf.Abs(activeSettings.StartThresholdDeg - activeSettings.PeakThresholdDeg));
+            float phase01 = activeSettings.IsHoldExercise
+                ? 1f
+                : (activeSettings.InvertDirection
+                    ? Mathf.Clamp01((primaryJointAngleDeg - activeSettings.StartThresholdDeg) / phaseSpan)
+                    : Mathf.Clamp01((activeSettings.StartThresholdDeg - primaryJointAngleDeg) / phaseSpan));
+
+            // 3. Evaluate biomechanical angle rules against the phase-matched reference pose in memory
             float angleErrorSum = 0f;
             int validRuleCount = 0;
             bool hasAngleViolation = false;
@@ -189,12 +248,18 @@ namespace RehabTrainer.Math
                     continue;
                 }
 
-                float referenceAngle = rule.FallbackTargetDeg;
-                if (hasGhost && PoseMathUtils.TryCalculateJointAngle(
-                        in ghostFrame, rule.JointA, rule.JointB, rule.JointC,
-                        out float ghostAngle, minLandmarkVisibility))
+                float referenceAngle;
+                if (hasPhaseSample && PoseMathUtils.TryCalculateJointAngle(
+                        in refSample.canonicalFrame, rule.JointA, rule.JointB, rule.JointC,
+                        out float cachedPhaseAngle, 0.4f))
                 {
-                    referenceAngle = ghostAngle;
+                    referenceAngle = cachedPhaseAngle;
+                }
+                else
+                {
+                    // Phase-interpolated fallback (172° upright/extended -> FallbackTargetDeg at peak)
+                    float startAngle = activeSettings.IsHoldExercise ? rule.FallbackTargetDeg : 172f;
+                    referenceAngle = Mathf.Lerp(startAngle, rule.FallbackTargetDeg, phase01);
                 }
 
                 float errorDeg = Mathf.Abs(userAngle - referenceAngle);
@@ -211,46 +276,64 @@ namespace RehabTrainer.Math
                 }
             }
 
+            // Additional clinical check: frontal-plane knee valgus during Squat / Snatch
+            bool hasValgusViolation = false;
+            PoseLandmark valgusKnee = PoseLandmark.LeftKnee;
+            Vector3 valgusOutwardDir = Vector3.zero;
+            if ((activeSettings.ExerciseType == ExerciseType.AirSquat || activeSettings.ExerciseType == ExerciseType.Snatch) &&
+                hasPrimaryAngle &&
+                PoseMathUtils.TryDetectKneeValgus(in userFrame, primaryJointAngleDeg, out valgusKnee, out valgusOutwardDir, minLandmarkVisibility))
+            {
+                hasValgusViolation = true;
+                angleErrorSum += 22f;
+                validRuleCount++;
+            }
+
             float meanAngleErrorDeg = validRuleCount > 0 ? angleErrorSum / validRuleCount : 0f;
 
-            // 3. Hip-centered 3D spatial deviation against Ghost Avatar (mm)
+            // 4. Torso-normalized, yaw-aligned 3D trajectory deviation against the phase-matched pose in memory
             float meanDeviationMm = 0f;
             PoseLandmark worstSpatialJoint = activeSettings.PrimaryJointB;
             Vector3 worstCorrectionDir = Vector3.zero;
             float worstSpatialDevMm = 0f;
 
-            if (hasGhost)
+            if (hasPhaseSample)
             {
-                meanDeviationMm = PoseMathUtils.ComputeHipCenteredDeviationMm(
+                meanDeviationMm = referenceLibrary.ComputePhaseDeviationMm(
                     in userFrame,
-                    in ghostFrame,
+                    in refSample,
                     PoseMathUtils.DefaultTrackedJoints,
+                    minLandmarkVisibility,
                     out worstSpatialJoint,
                     out worstCorrectionDir,
-                    out worstSpatialDevMm,
-                    minLandmarkVisibility);
+                    out worstSpatialDevMm);
             }
 
-            bool hasSpatialViolation = hasGhost && worstSpatialDevMm > activeSettings.JointDeviationToleranceMm;
+            bool hasSpatialViolation = hasPhaseSample && worstSpatialDevMm > activeSettings.JointDeviationToleranceMm;
 
-            // 4. Overall postural match score (0..100%) and static spatial jitter (mm)
-            float matchPercent = PoseMathUtils.ComputeMatchPercent(
+            // 5. Overall postural match score (0..100%) smoothed against single-frame camera jitter
+            float rawMatchPercent = PoseMathUtils.ComputeMatchPercent(
                 meanDeviationMm,
                 meanAngleErrorDeg,
-                hasGhost,
+                hasPhaseSample,
                 activeSettings.MaxDeviationMm,
                 activeSettings.MaxAngleErrorDeg);
 
+            if (!matchPercentInitialized)
+            {
+                smoothedMatchPercent = rawMatchPercent;
+                matchPercentInitialized = true;
+            }
+            else
+            {
+                smoothedMatchPercent = Mathf.Lerp(smoothedMatchPercent, rawMatchPercent, 0.28f);
+            }
+
+            float matchPercent = smoothedMatchPercent;
             float spatialJitterMm = jitterTracker.Update(in userFrame, minLandmarkVisibility);
 
-            // 5. Advance RepCounterFSM using primary joint angle
-            if (PoseMathUtils.TryCalculateJointAngle(
-                    in userFrame,
-                    activeSettings.PrimaryJointA,
-                    activeSettings.PrimaryJointB,
-                    activeSettings.PrimaryJointC,
-                    out primaryJointAngleDeg,
-                    minLandmarkVisibility))
+            // 6. Advance RepCounterFSM using bilateral primary joint angle
+            if (hasPrimaryAngle)
             {
                 repCounter.Update(primaryJointAngleDeg, matchPercent, Time.deltaTime);
                 currentFsmState = repCounter.CurrentState;
@@ -268,54 +351,72 @@ namespace RehabTrainer.Math
                         Debug.LogWarning($"[ExerciseEvaluator] {activeSettings.ExerciseType} — Rep SCARTATA (media {lastRepAverageMatch:F1}% < {activeSettings.MinValidMatchPercent:F0}%)");
                     }
                 }
-            }
-
-            // 6. Determine primary error joint, world position, correction direction, and user message
-            bool hasError = hasAngleViolation || hasSpatialViolation;
-            PoseLandmark errorJoint = hasAngleViolation ? worstAngleJoint : worstSpatialJoint;
-            Vector3 errorUserWorldPos = userFrame.GetLandmark(errorJoint);
-
-            Vector3 correctionDir = Vector3.zero;
-            if (hasError && hasGhost &&
-                PoseMathUtils.TryGetMidHip(in userFrame, out Vector3 userHip, minLandmarkVisibility) &&
-                PoseMathUtils.TryGetMidHip(in ghostFrame, out Vector3 ghostHip, minLandmarkVisibility) &&
-                ghostFrame.GetVisibility(errorJoint) >= minLandmarkVisibility)
-            {
-                Vector3 userRel = errorUserWorldPos - userHip;
-                Vector3 ghostRel = ghostFrame.GetLandmark(errorJoint) - ghostHip;
-                Vector3 delta = ghostRel - userRel;
-                if (delta.sqrMagnitude > 1e-8f)
+                else if (repCounter.ShallowRepJustDetected)
                 {
-                    correctionDir = delta.normalized;
+                    shallowRepNoticeTimer = RejectedNoticeDurationSec;
                 }
             }
-            else if (hasError)
+
+            // 7. Determine primary error joint, world position, correction direction, and user message
+            bool hasError = hasValgusViolation || hasAngleViolation || hasSpatialViolation;
+            PoseLandmark errorJoint;
+            Vector3 correctionDir = Vector3.zero;
+
+            if (hasValgusViolation)
             {
+                errorJoint = valgusKnee;
+                correctionDir = valgusOutwardDir;
+            }
+            else if (hasAngleViolation)
+            {
+                errorJoint = worstAngleJoint;
+                if (hasPhaseSample)
+                {
+                    correctionDir = referenceLibrary.GetWorldCorrectionForJoint(in userFrame, in refSample, errorJoint, minLandmarkVisibility);
+                }
+                if (correctionDir.sqrMagnitude < 1e-6f)
+                {
+                    correctionDir = worstCorrectionDir;
+                }
+            }
+            else
+            {
+                errorJoint = worstSpatialJoint;
                 correctionDir = worstCorrectionDir;
             }
 
+            Vector3 errorUserWorldPos = userFrame.GetLandmark(errorJoint);
+
             string feedbackMessage;
-            if (hasAngleViolation && !string.IsNullOrEmpty(angleErrorMessage))
+            if (hasValgusViolation)
+            {
+                feedbackMessage = "Non chiudere le ginocchia verso l'interno!";
+            }
+            else if (hasAngleViolation && !string.IsNullOrEmpty(angleErrorMessage))
             {
                 feedbackMessage = angleErrorMessage;
             }
             else if (hasSpatialViolation)
             {
-                feedbackMessage = $"Allinea {errorJoint} con il fantasma!";
+                feedbackMessage = $"Controlla la posizione di {FormatJointItalian(errorJoint)}!";
             }
             else if (rejectedNoticeTimer > 0f)
             {
-                feedbackMessage = $"Ripetizione non valida ({lastRepAverageMatch:F0}% < {activeSettings.MinValidMatchPercent:F0}%)";
+                feedbackMessage = $"Ripetizione non valida: cura la postura ({lastRepAverageMatch:F0}%)";
+            }
+            else if (shallowRepNoticeTimer > 0f)
+            {
+                feedbackMessage = GetShallowRepCue(activeSettings.ExerciseType);
             }
             else
             {
                 feedbackMessage = "Ottima postura!";
             }
 
-            // 7. Update Ghost Overlay shader highlight (_ErrorPos on the Ghost Avatar's joint)
-            UpdateGhostMaterialHighlight(hasError, hasGhost, errorJoint, errorUserWorldPos);
+            // 8. Update optional Ghost Overlay shader highlight if assigned
+            UpdateGhostMaterialHighlight(hasError, errorUserWorldPos);
 
-            // 8. Package and publish ExerciseFeedback
+            // 9. Package and publish ExerciseFeedback
             currentFeedback = new ExerciseFeedback
             {
                 exercise = activeSettings.ExerciseType,
@@ -360,31 +461,68 @@ namespace RehabTrainer.Math
                 settings.IsHoldExercise,
                 settings.InvertDirection);
 
+            if (ghostAnimator != null)
+            {
+                referenceLibrary.TryGetOrBakeMotion(settings.ExerciseType, ghostAnimator, settings, out _);
+            }
+
             jitterTracker.Reset();
             rejectedNoticeTimer = 0f;
+            shallowRepNoticeTimer = 0f;
+            smoothedMatchPercent = 100f;
+            matchPercentInitialized = false;
             currentFsmState = repCounter.CurrentState;
             lastRepAverageMatch = 100f;
             currentFeedback = ExerciseFeedback.Default(settings.ExerciseType);
             ResetGhostMaterialHighlight();
         }
 
-        private void UpdateGhostMaterialHighlight(bool hasError, bool hasGhost, PoseLandmark errorJoint, Vector3 fallbackPos)
+        private void UpdateGhostMaterialHighlight(bool hasError, Vector3 worldPos)
         {
             if (ghostMaterial == null)
                 return;
 
             if (hasError)
             {
-                Vector3 shaderPos = (hasGhost && ghostFrame.GetVisibility(errorJoint) >= minLandmarkVisibility)
-                    ? ghostFrame.GetLandmark(errorJoint)
-                    : fallbackPos;
-
-                ghostMaterial.SetVector(ErrorPosShaderId, shaderPos);
+                ghostMaterial.SetVector(ErrorPosShaderId, worldPos);
                 ghostMaterial.SetFloat(ErrorWeightShaderId, 1f);
             }
             else
             {
                 ghostMaterial.SetFloat(ErrorWeightShaderId, 0f);
+            }
+        }
+
+        private static string GetShallowRepCue(ExerciseType exercise)
+        {
+            switch (exercise)
+            {
+                case ExerciseType.AirSquat:        return "Scendi un po' di più per completare lo squat!";
+                case ExerciseType.PushUp:          return "Piega un po' di più le braccia nella discesa!";
+                case ExerciseType.Situps:          return "Solleva un po' di più il busto verso le ginocchia!";
+                case ExerciseType.KettlebellSwing: return "Estendi completamente le anche in chiusura!";
+                case ExerciseType.Snatch:          return "Completa l'accosciata e la distensione!";
+                default:                           return "Completa tutta l'escursione del movimento!";
+            }
+        }
+
+        private static string FormatJointItalian(PoseLandmark joint)
+        {
+            switch (joint)
+            {
+                case PoseLandmark.LeftShoulder:  return "spalla sinistra";
+                case PoseLandmark.RightShoulder: return "spalla destra";
+                case PoseLandmark.LeftElbow:     return "gomito sinistro";
+                case PoseLandmark.RightElbow:    return "gomito destro";
+                case PoseLandmark.LeftWrist:     return "polso sinistro";
+                case PoseLandmark.RightWrist:    return "polso destro";
+                case PoseLandmark.LeftHip:       return "anca sinistra";
+                case PoseLandmark.RightHip:      return "anca destra";
+                case PoseLandmark.LeftKnee:      return "ginocchio sinistro";
+                case PoseLandmark.RightKnee:     return "ginocchio destro";
+                case PoseLandmark.LeftAnkle:     return "caviglia sinistra";
+                case PoseLandmark.RightAnkle:    return "caviglia destra";
+                default:                         return joint.ToString();
             }
         }
 
