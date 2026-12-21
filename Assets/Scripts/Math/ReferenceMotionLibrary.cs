@@ -13,6 +13,7 @@ namespace RehabTrainer.Math
     {
         public float normalizedTime;
         public float primaryAngleDeg;
+        public bool isHorizontalFrame;
         public PoseFrame canonicalFrame;
         public Vector3[] normalizedRelPositions;
         public bool[] validMask;
@@ -59,9 +60,11 @@ namespace RehabTrainer.Math
         private readonly Dictionary<ExerciseType, ReferenceExerciseMotion> _cache =
             new Dictionary<ExerciseType, ReferenceExerciseMotion>();
 
-        // Reusable scratch buffers for zero-allocation runtime comparison
+        // Reusable scratch buffers for zero-allocation runtime comparison (upright & horizontal canonical bases)
         private readonly Vector3[] _userNormalizedScratch = new Vector3[PoseFrame.LandmarkCount];
         private readonly bool[] _userValidScratch = new bool[PoseFrame.LandmarkCount];
+        private readonly Vector3[] _userHorizontalScratch = new Vector3[PoseFrame.LandmarkCount];
+        private readonly bool[] _userHorizontalValidScratch = new bool[PoseFrame.LandmarkCount];
 
         public void Clear()
         {
@@ -135,22 +138,11 @@ namespace RehabTrainer.Math
             }
 
             // Step 2: Refine among all samples within +/- 10° of the best primary angle
-            // (disambiguates eccentric descent vs concentric ascent phases cleanly)
-            bool hasUserCanonical = TryBuildNormalizedBodySpace(
-                in userFrame,
-                minVisibility,
-                _userNormalizedScratch,
-                _userValidScratch,
-                out _,
-                out _,
-                out _);
-
-            if (!hasUserCanonical)
-            {
-                bestSampleIndex = closestAngleIdx;
-                bestSample = samples[closestAngleIdx];
-                return true;
-            }
+            // (disambiguates eccentric descent vs concentric ascent phases cleanly, matching each sample's canonical basis)
+            bool builtUpright = false;
+            bool hasUpright = false;
+            bool builtHorizontal = false;
+            bool hasHorizontal = false;
 
             float angleWindow = minAngleDiff + 10f;
             float bestCost = float.MaxValue;
@@ -162,7 +154,55 @@ namespace RehabTrainer.Math
                 if (angleDiff > angleWindow)
                     continue;
 
-                float poseDist = ComputeQuickNormalizedDistance(samples[i], _userNormalizedScratch, _userValidScratch);
+                Vector3[] userNorm;
+                bool[] userValid;
+                bool hasCanonical;
+
+                if (samples[i].isHorizontalFrame)
+                {
+                    if (!builtHorizontal)
+                    {
+                        builtHorizontal = true;
+                        hasHorizontal = TryBuildNormalizedBodySpace(
+                            in userFrame,
+                            minVisibility,
+                            _userHorizontalScratch,
+                            _userHorizontalValidScratch,
+                            out _,
+                            out _,
+                            out _,
+                            out _,
+                            forceHorizontalFrame: true);
+                    }
+                    hasCanonical = hasHorizontal;
+                    userNorm = _userHorizontalScratch;
+                    userValid = _userHorizontalValidScratch;
+                }
+                else
+                {
+                    if (!builtUpright)
+                    {
+                        builtUpright = true;
+                        hasUpright = TryBuildNormalizedBodySpace(
+                            in userFrame,
+                            minVisibility,
+                            _userNormalizedScratch,
+                            _userValidScratch,
+                            out _,
+                            out _,
+                            out _,
+                            out _,
+                            forceHorizontalFrame: false);
+                    }
+                    hasCanonical = hasUpright;
+                    userNorm = _userNormalizedScratch;
+                    userValid = _userValidScratch;
+                }
+
+                if (!hasCanonical)
+                    continue;
+
+                float poseDist = ComputeQuickNormalizedDistance(samples[i], userNorm, userValid);
                 float totalCost = (angleDiff * 0.008f) + poseDist;
                 if (totalCost < bestCost)
                 {
@@ -202,7 +242,9 @@ namespace RehabTrainer.Math
                     _userValidScratch,
                     out Vector3 bodyRight,
                     out Vector3 bodyUp,
-                    out Vector3 bodyForward))
+                    out Vector3 bodyForward,
+                    out _,
+                    forceHorizontalFrame: refSample.isHorizontalFrame))
             {
                 return 0f;
             }
@@ -271,7 +313,9 @@ namespace RehabTrainer.Math
                     _userValidScratch,
                     out Vector3 bodyRight,
                     out Vector3 bodyUp,
-                    out Vector3 bodyForward))
+                    out Vector3 bodyForward,
+                    out _,
+                    forceHorizontalFrame: refSample.isHorizontalFrame))
             {
                 return Vector3.zero;
             }
@@ -355,7 +399,8 @@ namespace RehabTrainer.Math
                             settings.PrimaryJointB,
                             settings.PrimaryJointC,
                             out float primaryDeg,
-                            0.4f))
+                            0.4f,
+                            settings.IsBilateral))
                     {
                         continue;
                     }
@@ -369,7 +414,8 @@ namespace RehabTrainer.Math
                             mask,
                             out _,
                             out _,
-                            out _))
+                            out _,
+                            out bool sampleIsHorizontal))
                     {
                         continue;
                     }
@@ -390,6 +436,7 @@ namespace RehabTrainer.Math
                     {
                         normalizedTime = normTime,
                         primaryAngleDeg = primaryDeg,
+                        isHorizontalFrame = sampleIsHorizontal,
                         canonicalFrame = snapshotFrame,
                         normalizedRelPositions = normPositions,
                         validMask = mask
@@ -435,11 +482,14 @@ namespace RehabTrainer.Math
             bool[] outValidMask,
             out Vector3 axisX,
             out Vector3 axisY,
-            out Vector3 axisZ)
+            out Vector3 axisZ,
+            out bool usedHorizontalFrame,
+            bool? forceHorizontalFrame = null)
         {
             axisX = Vector3.right;
             axisY = Vector3.up;
             axisZ = Vector3.forward;
+            usedHorizontalFrame = false;
 
             if (!frame.IsValid || !PoseMathUtils.TryGetMidHip(in frame, out Vector3 midHip, minVisibility))
                 return false;
@@ -475,7 +525,8 @@ namespace RehabTrainer.Math
 
             // Build orthonormal basis that handles BOTH upright standing AND horizontal floor exercises (Push-Up/Plank)
             Vector3 spineDir = spineVec / torsoLen;
-            bool isMostlyHorizontal = Mathf.Abs(Vector3.Dot(spineDir, Vector3.up)) < 0.55f;
+            bool isMostlyHorizontal = forceHorizontalFrame ?? (Mathf.Abs(Vector3.Dot(spineDir, Vector3.up)) < 0.55f);
+            usedHorizontalFrame = isMostlyHorizontal;
 
             if (!isMostlyHorizontal)
             {

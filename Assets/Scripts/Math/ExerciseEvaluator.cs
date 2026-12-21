@@ -241,11 +241,12 @@ namespace RehabTrainer.Math
             }
 
             // 2. Query the cached 48-sample base motion in memory at the user's CURRENT movement phase (speed-independent!)
+            ReferenceExerciseMotion refMotion = null;
             bool hasRefMotion = usePhaseMatchedEvaluation && referenceLibrary.TryGetOrBakeMotion(
                 activeSettings.ExerciseType,
                 ghostAnimator,
                 activeSettings,
-                out ReferenceExerciseMotion refMotion);
+                out refMotion);
 
             ReferencePoseSample refSample = default;
             bool hasPhaseSample = hasRefMotion &&

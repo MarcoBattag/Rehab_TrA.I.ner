@@ -251,9 +251,17 @@ namespace RehabTrainer.AI
 
         /// <summary>
         /// Sets front vs rear camera preference (e.g. from Settings UI) and optionally restarts the active stream.
+        /// Preserves TestVideoOrTexture playback (never mirrors test clips) and explicit external WebCam indices on startup.
         /// </summary>
         public void SetPreferFrontCamera(bool front, bool restartIfNeeded = true)
         {
+            if (sourceMode == InputSourceMode.TestVideoOrTexture)
+                return;
+
+            // On startup (restartIfNeeded == false), preserve explicit external webcam selection (e.g. iVCam on PC)
+            if (!restartIfNeeded && preferredWebCamIndex > 0 && !preferFrontCamera)
+                return;
+
             bool changed = (preferFrontCamera != front) || (mirrorHorizontally != front);
             preferFrontCamera = front;
             mirrorHorizontally = front;

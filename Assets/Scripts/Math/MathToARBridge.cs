@@ -62,6 +62,7 @@ namespace RehabTrainer.Math
         private float smoothedCyclePhase;
         private bool cyclePhaseInitialized;
         private bool videoHeldForSetStart;
+        private bool wasGuideModalOpen;
 
         // Fixed-rotation anchor for the 3D user skeleton so rotating the Ghost ("Ruota 90°")
         // rotates ONLY the Ghost Avatar without spinning the user's live skeleton
@@ -200,10 +201,23 @@ namespace RehabTrainer.Math
             {
                 skeletonVisualizer.SetGuideModalSuppressed(guideOpen);
             }
-            if (guideOpen && correctionArrow != null)
+            if (guideOpen)
             {
-                correctionArrow.HideArrow();
+                if (correctionArrow != null)
+                {
+                    correctionArrow.HideArrow();
+                }
+                if (!wasGuideModalOpen && ghostController != null)
+                {
+                    // Restore normal playback speed so the 3D Guide Modal preview animates smoothly
+                    ghostController.ResumeAnimation();
+                }
             }
+            else if (wasGuideModalOpen)
+            {
+                cyclePhaseInitialized = false;
+            }
+            wasGuideModalOpen = guideOpen;
 
             SyncGhostAnimatorIfChanged();
             UpdateSkeletonFixedAnchorPosition();
@@ -491,6 +505,27 @@ namespace RehabTrainer.Math
             }
         }
 
+        private void EnsureSkeletonFixedAnchor()
+        {
+            if (skeletonFixedAnchorObj == null)
+            {
+                skeletonFixedAnchorObj = new GameObject("SkeletonFixedAnchor");
+                skeletonFixedAnchorObj.transform.rotation = Quaternion.identity;
+            }
+
+            UpdateSkeletonFixedAnchorPosition();
+        }
+
+        private void UpdateSkeletonFixedAnchorPosition()
+        {
+            if (skeletonFixedAnchorObj == null || ghostController == null)
+                return;
+
+            // Follow AR room position of the Ghost while keeping rotation fixed to camera space
+            skeletonFixedAnchorObj.transform.position = ghostController.transform.position;
+            skeletonFixedAnchorObj.transform.rotation = Quaternion.identity;
+        }
+
         private static void ComputeWebcamQuadDimensions(
             Camera camObj,
             float contentAspect,
@@ -687,7 +722,10 @@ namespace RehabTrainer.Math
             {
                 ForceGhostToExerciseState(evaluator.ActiveExercise, evaluator.GhostStartNormalizedTime);
             }
-            ghostController?.SetPlaybackSpeed(baseGhostSpeed);
+            if (!enableDigitalTwinGhostSync)
+            {
+                ghostController?.SetPlaybackSpeed(baseGhostSpeed);
+            }
 
             if (syncTestVideoWithWorkout && usingLiveAI && aiPipeline != null)
             {
@@ -704,7 +742,7 @@ namespace RehabTrainer.Math
         private void HandlePauseOrStop()
         {
             ghostController?.ClearErrorHighlight(immediate: false);
-            ghostController?.SetPlaybackSpeed(baseGhostSpeed);
+            ghostController?.PauseAnimation();
             correctionArrow?.HideArrow();
 
             if (syncTestVideoWithWorkout && usingLiveAI && aiPipeline != null)
