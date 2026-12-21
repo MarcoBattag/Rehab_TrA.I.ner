@@ -282,10 +282,10 @@ namespace RehabTrainer.Math
                     worstJointDeviationMm = distMm;
                     worstJoint = joint;
 
-                    // Transform canonical body-local correction vector back to user world space
-                    Vector3 worldDelta = (bodyRight * deltaLocal.x)
-                                       + (bodyUp * deltaLocal.y)
-                                       + (bodyForward * (deltaLocal.z * DepthErrorWeight));
+                    // Transform corrective direction back into user world space (pointing toward the adjustment direction)
+                    Vector3 worldDelta = (bodyRight * -deltaLocal.x)
+                                       + (bodyUp * -deltaLocal.y)
+                                       + (bodyForward * (-deltaLocal.z * DepthErrorWeight));
                     worstWorldCorrectionDir = worldDelta.sqrMagnitude > 1e-8f ? worldDelta.normalized : Vector3.zero;
                 }
             }
@@ -323,7 +323,7 @@ namespace RehabTrainer.Math
             if (!_userValidScratch[idx])
                 return Vector3.zero;
 
-            Vector3 deltaLocal = refSample.normalizedRelPositions[idx] - _userNormalizedScratch[idx];
+            Vector3 deltaLocal = _userNormalizedScratch[idx] - refSample.normalizedRelPositions[idx];
             Vector3 worldDelta = (bodyRight * deltaLocal.x)
                                + (bodyUp * deltaLocal.y)
                                + (bodyForward * (deltaLocal.z * DepthErrorWeight));

@@ -24,6 +24,12 @@ namespace RehabTrainer.AR_UI
         [SerializeField, Min(0f)] private float positionSmoothSpeed = 14f;
         [SerializeField, Min(0f)] private float rotationSmoothSpeed = 14f;
 
+        [Header("Severity Filter")]
+        [Tooltip("Show the 3D corrective arrow only when posture match drops to or below this threshold (%).")]
+        [SerializeField, Range(0f, 100f)] private float maxMatchPercentToShowArrow = 72f;
+        [Tooltip("Require the severe error to persist for at least this duration (seconds) before showing the arrow.")]
+        [SerializeField, Min(0f)] private float minErrorDurationSeconds = 0.25f;
+
         [Header("Optional Integrations (UI & Mock)")]
         [SerializeField] private WorkoutUIManager uiManager;
         [SerializeField] private MockFeedbackProvider mockProvider;
@@ -33,6 +39,7 @@ namespace RehabTrainer.AR_UI
         private Mesh _coneMesh;
 
         private bool _isActive;
+        private float _severeErrorTimer;
         private Vector3 _targetPosition;
         private Quaternion _targetRotation = Quaternion.identity;
         private Vector3 _targetDirection = Vector3.forward;
@@ -110,15 +117,27 @@ namespace RehabTrainer.AR_UI
         /// </summary>
         public void ApplyFeedback(ExerciseFeedback feedback)
         {
-            if (!feedback.hasError || feedback.correctionDir.sqrMagnitude < 0.0001f)
+            bool isSevereError = feedback.hasError
+                              && feedback.correctionDir.sqrMagnitude >= 0.0001f
+                              && feedback.matchPercent <= maxMatchPercentToShowArrow;
+
+            if (!isSevereError)
             {
+                _severeErrorTimer = 0f;
                 HideArrow();
                 return;
             }
 
+            _severeErrorTimer += Time.deltaTime;
+            if (_severeErrorTimer < minErrorDurationSeconds)
+                return;
+
             Vector3 dir = feedback.correctionDir.normalized;
             _targetDirection = dir;
-            _targetPosition = feedback.errorWorldPos;
+            // Offset slightly toward the main camera so the arrow stays clearly visible in front of both the green avatar and skeleton
+            Camera cam = Camera.main;
+            Vector3 cameraPull = cam != null ? -cam.transform.forward * 0.14f : Vector3.zero;
+            _targetPosition = feedback.errorWorldPos + cameraPull;
             _targetRotation = Quaternion.LookRotation(dir, Vector3.up);
 
             if (!_isActive && _arrowInstance != null)
@@ -134,6 +153,7 @@ namespace RehabTrainer.AR_UI
         public void HideArrow()
         {
             _isActive = false;
+            _severeErrorTimer = 0f;
             if (_arrowInstance != null && _arrowInstance.activeSelf)
                 _arrowInstance.SetActive(false);
         }
@@ -155,7 +175,11 @@ namespace RehabTrainer.AR_UI
             if (urpUnlit == null)
                 urpUnlit = Shader.Find("Sprites/Default");
 
-            _arrowMaterial = new Material(urpUnlit) { color = arrowColor };
+            _arrowMaterial = new Material(urpUnlit)
+            {
+                color = arrowColor,
+                renderQueue = 3100
+            };
 
             _arrowInstance = new GameObject("CorrectionArrow_Procedural");
             _arrowInstance.transform.SetParent(transform, false);
@@ -219,15 +243,15 @@ namespace RehabTrainer.AR_UI
             {
                 int next = (i + 1) % segments;
 
-                // Side triangle (facing outward along +Z tip)
+                // Side triangle (clockwise winding facing outward toward +Z tip)
                 triangles[t++] = i;
-                triangles[t++] = next;
                 triangles[t++] = tipIndex;
-
-                // Base cap triangle
-                triangles[t++] = baseCenterIndex;
                 triangles[t++] = next;
+
+                // Base cap triangle (facing -Z)
+                triangles[t++] = baseCenterIndex;
                 triangles[t++] = i;
+                triangles[t++] = next;
             }
 
             mesh.vertices = vertices;

@@ -1516,10 +1516,8 @@ namespace RehabTrainer.AR_UI
             if (matchPercentText != null)
                 matchPercentText.text = $"{Mathf.RoundToInt(clampedMatch)}%";
 
-            bool isGuidanceNotice = !string.IsNullOrWhiteSpace(feedback.message) &&
-                                    !string.Equals(feedback.message, "Ottima postura!", StringComparison.OrdinalIgnoreCase);
-            bool showBanner = ShowCorrectionBannerSetting && (feedback.hasError || isGuidanceNotice);
-            SetCorrectionBanner(showBanner, showBanner ? feedback.message : string.Empty);
+            // Text correction phrases disabled (visual feedback handled via 3D skeleton, mirror avatar, and arrow)
+            SetCorrectionBanner(false, string.Empty);
 
             if (_currentSetReps >= TargetRepsPerSet)
                 CompleteCurrentSet();
@@ -1696,12 +1694,12 @@ namespace RehabTrainer.AR_UI
             {
                 if (landscape)
                 {
-                    // Tuck rep card top-left so the horizontal center stays completely unobstructed for profile exercises
+                    // Prominent rep counter card on the left side in Landscape for easy readability from a distance
                     _repCardRt.anchorMin = new Vector2(0f, 1f);
                     _repCardRt.anchorMax = new Vector2(0f, 1f);
                     _repCardRt.pivot = new Vector2(0f, 1f);
-                    _repCardRt.anchoredPosition = new Vector2(32f, -156f);
-                    _repCardRt.localScale = new Vector3(0.76f, 0.76f, 1f);
+                    _repCardRt.anchoredPosition = new Vector2(36f, -156f);
+                    _repCardRt.localScale = new Vector3(1.18f, 1.18f, 1f);
                 }
                 else
                 {

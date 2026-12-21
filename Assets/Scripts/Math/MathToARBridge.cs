@@ -51,8 +51,8 @@ namespace RehabTrainer.Math
         [SerializeField] private bool syncTestVideoWithWorkout = true;
         [Tooltip("Renders the PC webcam fullscreen behind the 3D Ghost Avatar (simulating ARCameraBackground in Editor/Simulator).")]
         [SerializeField] private bool showFullscreenWebcamBackground = true;
-        [Tooltip("Keep full body (head to feet) visible without vertical cropping on wider screens/tablets.")]
-        [SerializeField] private bool fitFullBodyWithoutCropping = true;
+        [Tooltip("Keep full body (head to feet) visible with letterbox bars instead of filling 100% of the screen.")]
+        [SerializeField] private bool fitFullBodyWithoutCropping = false;
         [Tooltip("Shows a small unobtrusive AI latency/FPS readout during active workouts.")]
         [SerializeField] private bool showBenchmarkReadout = true;
 
@@ -386,6 +386,10 @@ namespace RehabTrainer.Math
             attachedCamera = Camera.main != null ? Camera.main : FindFirstObjectByType<Camera>();
             if (attachedCamera == null)
                 return;
+
+            // Never show the default Unity skybox behind the live camera feed
+            attachedCamera.clearFlags = CameraClearFlags.SolidColor;
+            attachedCamera.backgroundColor = Color.black;
 
             if (webcamBgQuadObj == null)
             {
