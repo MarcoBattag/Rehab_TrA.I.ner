@@ -139,6 +139,8 @@ namespace RehabTrainer.Math
             {
                 uiManager.OnExerciseSelected -= HandleExerciseSelected;
                 uiManager.OnExerciseSelected += HandleExerciseSelected;
+                uiManager.OnExerciseSideChanged -= HandleExerciseSideChanged;
+                uiManager.OnExerciseSideChanged += HandleExerciseSideChanged;
                 uiManager.OnWorkoutStarted -= HandleExerciseSelected;
                 uiManager.OnWorkoutStarted += HandleExerciseSelected;
                 uiManager.OnSetStarted -= HandleSetStarted;
@@ -176,6 +178,7 @@ namespace RehabTrainer.Math
             if (uiManager != null)
             {
                 uiManager.OnExerciseSelected -= HandleExerciseSelected;
+                uiManager.OnExerciseSideChanged -= HandleExerciseSideChanged;
                 uiManager.OnWorkoutStarted -= HandleExerciseSelected;
                 uiManager.OnSetStarted -= HandleSetStarted;
                 uiManager.OnRestStarted -= HandlePauseOrStop;
@@ -683,12 +686,35 @@ namespace RehabTrainer.Math
                 ghostController.ApplyLiveUserPose(in visualPose);
             }
 
-            // Evaluate reps and posture feedback on pure 3D metric landmarks ONLY while the set is actively running
+            // Evaluate reps and posture feedback on 3D metric landmarks (+ camera-aligned 2D/visual pose for frontal foreshortening)
             bool workoutActive = uiManager == null || uiManager.IsWorkoutActive;
             if (workoutActive && evaluator != null)
             {
-                evaluator.EvaluatePose(userPose);
+                PoseFrame projPose = hasValidVisualOverlay ? visualPose : BuildNormalized2DPoseFallback(in userPose);
+                evaluator.EvaluatePose(userPose, projPose);
             }
+        }
+
+        private PoseFrame BuildNormalized2DPoseFallback(in PoseFrame metricPose)
+        {
+            if (aiPipeline == null || aiPipeline.SquareImageLandmarks2D == null || aiPipeline.SquareImageLandmarks2D.Length < PoseFrame.LandmarkCount)
+                return default;
+
+            Vector2[] sq2D = aiPipeline.SquareImageLandmarks2D;
+            for (int i = 0; i < PoseFrame.LandmarkCount; i++)
+            {
+                visualWorldLandmarks[i] = new Vector3(sq2D[i].x, 1f - sq2D[i].y, 0f);
+            }
+
+            return new PoseFrame
+            {
+                isDetected = metricPose.isDetected,
+                landmarks = visualWorldLandmarks,
+                visibility = metricPose.visibility,
+                timestamp = metricPose.timestamp,
+                inferenceTimeMs = metricPose.inferenceTimeMs,
+                usedGpu = metricPose.usedGpu
+            };
         }
 
         private void HandleFeedbackUpdated(ExerciseFeedback feedback)
@@ -733,14 +759,22 @@ namespace RehabTrainer.Math
 
         private void HandleExerciseSelected(ExerciseType exercise)
         {
-            evaluator?.SetExercise(exercise);
+            int sideIndex = uiManager != null ? uiManager.ActiveSideIndex : 0;
+            evaluator?.SetExercise(exercise, sideIndex);
             float startTime = evaluator != null ? evaluator.GhostStartNormalizedTime : 0f;
-            ForceGhostToExerciseState(exercise, startTime);
+            ForceGhostToExerciseState(exercise, startTime, sideIndex);
 
             if (usingLiveAI && aiPipeline != null && aiPipeline.CameraProvider != null)
             {
                 aiPipeline.CameraProvider.EnsureRunning();
             }
+        }
+
+        private void HandleExerciseSideChanged(ExerciseType exercise, int sideIndex)
+        {
+            evaluator?.SetExercise(exercise, sideIndex);
+            float startTime = evaluator != null ? evaluator.GhostStartNormalizedTime : 0f;
+            ForceGhostToExerciseState(exercise, startTime, sideIndex);
         }
 
         private void HandleSetStarted(int setIndex, int totalSets)
@@ -751,7 +785,7 @@ namespace RehabTrainer.Math
 
             if (evaluator != null)
             {
-                ForceGhostToExerciseState(evaluator.ActiveExercise, evaluator.GhostStartNormalizedTime);
+                ForceGhostToExerciseState(evaluator.ActiveExercise, evaluator.GhostStartNormalizedTime, evaluator.ActiveSideIndex);
             }
             if (!enableDigitalTwinGhostSync)
             {
@@ -845,23 +879,23 @@ namespace RehabTrainer.Math
                 smoothedCyclePhase = Mathf.Lerp(smoothedCyclePhase, targetNormalizedTime, scrubT);
             }
 
-            int targetStateHash = ResolveExerciseStateHash(ghostAnim, evaluator.ActiveExercise);
+            int targetStateHash = ResolveExerciseStateHash(ghostAnim, evaluator.ActiveExercise, evaluator.ActiveSideIndex);
             ghostAnim.speed = 0f;
             ghostAnim.Play(targetStateHash, 0, smoothedCyclePhase);
         }
 
-        private void ForceGhostToExerciseState(ExerciseType exercise, float normalizedTime)
+        private void ForceGhostToExerciseState(ExerciseType exercise, float normalizedTime, int sideIndex = 0)
         {
             if (ghostController == null || ghostController.ActiveAnimator == null)
                 return;
 
             Animator anim = ghostController.ActiveAnimator;
-            int hash = ResolveExerciseStateHash(anim, exercise);
+            int hash = ResolveExerciseStateHash(anim, exercise, sideIndex);
             anim.Play(hash, 0, normalizedTime);
             anim.Update(0f);
         }
 
-        private static int ResolveExerciseStateHash(Animator anim, ExerciseType exercise)
+        private static int ResolveExerciseStateHash(Animator anim, ExerciseType exercise, int sideIndex = 0)
         {
             string stateName = exercise switch
             {
@@ -871,6 +905,7 @@ namespace RehabTrainer.Math
                 ExerciseType.Situps => "Situps",
                 ExerciseType.KettlebellSwing => "KettlebellSwing",
                 ExerciseType.Snatch => "Snatch",
+                ExerciseType.Affondi => sideIndex == 1 ? "AffondiSinistra" : "AffondiDestra",
                 _ => "Squat"
             };
 
@@ -902,6 +937,10 @@ namespace RehabTrainer.Math
             }
             benchmarkLabelStyle.fontSize = Mathf.RoundToInt(12f * uiScale);
 
+            string fsmInfo = evaluator != null
+                ? $" | {evaluator.PrimaryJointAngleDeg:F0}° [{evaluator.CurrentFsmState}]"
+                : string.Empty;
+
             string text;
             if (usingLiveAI && aiPipeline != null)
             {
@@ -910,15 +949,15 @@ namespace RehabTrainer.Math
                 string camStatus = (cam != null && !cam.IsReady)
                     ? $" | CAM: {cam.ActiveCameraName}"
                     : string.Empty;
-                text = $" AI ({backend}): {aiPipeline.SmoothedInferenceMs:F1}ms | {aiPipeline.SmoothedFps:F0}FPS{camStatus}";
+                text = $" AI ({backend}): {aiPipeline.SmoothedInferenceMs:F1}ms | {aiPipeline.SmoothedFps:F0}FPS{fsmInfo}{camStatus}";
             }
             else
             {
-                text = $" MODE: MOCK (aiPipeline={(aiPipeline == null ? "NULL" : "OFF")})";
+                text = $" MODE: MOCK (aiPipeline={(aiPipeline == null ? "NULL" : "OFF")}){fsmInfo}";
             }
 
             float margin = 10f * uiScale;
-            float boxW = Mathf.Min(Screen.width - margin * 2f, 220f * uiScale);
+            float boxW = Mathf.Min(Screen.width - margin * 2f, 320f * uiScale);
             float boxH = 24f * uiScale;
             Rect rect = new Rect(margin, Screen.height * 0.215f, boxW, boxH);
             GUI.Box(rect, text, benchmarkLabelStyle);

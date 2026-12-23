@@ -462,6 +462,14 @@ namespace RehabTrainer.AR_UI
                         "Allinea ginocchia e punte dei piedi"
                     };
                     break;
+                case ExerciseType.Affondi:
+                    messages = new[]
+                    {
+                        "Mantieni il busto eretto",
+                        "Allinea il ginocchio anteriore alla caviglia",
+                        "Controlla la discesa dell'affondo"
+                    };
+                    break;
                 default:
                     messages = new[] { "Correggi la postura" };
                     break;
@@ -480,6 +488,7 @@ namespace RehabTrainer.AR_UI
                 case ExerciseType.Situps:          return PoseLandmark.LeftShoulder;
                 case ExerciseType.KettlebellSwing: return PoseLandmark.RightHip;
                 case ExerciseType.Snatch:          return PoseLandmark.RightShoulder;
+                case ExerciseType.Affondi:         return PoseLandmark.LeftKnee;
                 default:                           return PoseLandmark.LeftKnee;
             }
         }

@@ -337,6 +337,28 @@ namespace RehabTrainer.Math
                         ghostStartNormalizedTime: 0f, ghostPeakNormalizedTime: 0.5f,
                         isBilateral: true);
 
+                case ExerciseType.Affondi:
+                    return new ExerciseRuntimeSettings(
+                        ExerciseType.Affondi,
+                        PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle,
+                        startThresholdDeg: 155f, peakThresholdDeg: 126f, minValidMatchPercent: 70f,
+                        isHoldExercise: false, invertDirection: false,
+                        jointDeviationToleranceMm: 220f, maxDeviationMm: 360f, maxAngleErrorDeg: 58f,
+                        new[]
+                        {
+                            new AngleRule(PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, 32f, 100f, "Piega bene il ginocchio controllando l'affondo!"),
+                            new AngleRule(PoseLandmark.RightHip, PoseLandmark.RightKnee, PoseLandmark.RightAnkle, 32f, 100f, "Piega bene il ginocchio controllando l'affondo!")
+                        },
+                        new[]
+                        {
+                            PoseLandmark.LeftShoulder, PoseLandmark.RightShoulder,
+                            PoseLandmark.LeftHip, PoseLandmark.RightHip,
+                            PoseLandmark.LeftKnee, PoseLandmark.RightKnee
+                        },
+                        phaseStartAngleDeg: 168f, phasePeakAngleDeg: 95f,
+                        ghostStartNormalizedTime: 0f, ghostPeakNormalizedTime: 0.5f,
+                        isBilateral: true);
+
                 case ExerciseType.AirSquat:
                 default:
                     return new ExerciseRuntimeSettings(

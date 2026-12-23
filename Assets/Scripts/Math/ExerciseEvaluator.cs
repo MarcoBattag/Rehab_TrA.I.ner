@@ -83,6 +83,9 @@ namespace RehabTrainer.Math
         private float smoothedMatchPercent = 100f;
         private bool matchPercentInitialized;
         private float? minValidMatchPercentOverride;
+        private float calibratedStandingThighRatio;
+        private float calibratedStandingBodyY;
+        private bool hasCalibratedStandingBodyY;
         private const float RejectedNoticeDurationSec = 1.8f;
 
         private void Awake()
@@ -112,12 +115,20 @@ namespace RehabTrainer.Math
             ResetGhostMaterialHighlight();
         }
 
+        private int activeSideIndex = 0;
+
+        /// <summary>
+        /// Active side index for two-sided exercises (e.g. Affondi: 0 = Destra, 1 = Sinistra).
+        /// </summary>
+        public int ActiveSideIndex => activeSideIndex;
+
         /// <summary>
         /// Switches the active exercise by enum type (uses matching custom ExerciseConfig if provided, else built-in preset).
         /// </summary>
-        public void SetExercise(ExerciseType exerciseType)
+        public void SetExercise(ExerciseType exerciseType, int sideIndex = 0)
         {
             activeExercise = exerciseType;
+            activeSideIndex = sideIndex;
             ApplyExerciseSettings(ResolveSettings(exerciseType));
         }
 
@@ -166,7 +177,7 @@ namespace RehabTrainer.Math
 
             if (ghostAnimator != null && activeSettings != null)
             {
-                referenceLibrary.TryGetOrBakeMotion(activeSettings.ExerciseType, ghostAnimator, activeSettings, out _);
+                referenceLibrary.TryGetOrBakeMotion(activeSettings.ExerciseType, ghostAnimator, activeSettings, out _, activeSideIndex);
             }
         }
 
@@ -181,6 +192,9 @@ namespace RehabTrainer.Math
             shallowRepNoticeTimer = 0f;
             smoothedMatchPercent = 100f;
             matchPercentInitialized = false;
+            calibratedStandingThighRatio = 0f;
+            calibratedStandingBodyY = 0f;
+            hasCalibratedStandingBodyY = false;
             currentFsmState = repCounter != null ? repCounter.CurrentState : RepState.Start;
             lastRepAverageMatch = 100f;
             currentFeedback = ExerciseFeedback.Default(activeExercise);
@@ -193,6 +207,15 @@ namespace RehabTrainer.Math
         /// and active biomechanical rules (completely independent of on-screen Ghost Avatar timing/speed).
         /// </summary>
         public void EvaluatePose(PoseFrame userFrame)
+        {
+            EvaluatePose(userFrame, default);
+        }
+
+        /// <summary>
+        /// Evaluates a single user <see cref="PoseFrame"/> against the phase-aligned reference motion saved in memory,
+        /// optionally using camera-plane <paramref name="visualFrame"/> to compensate monocular Z-foreshortening on frontal lunges.
+        /// </summary>
+        public void EvaluatePose(PoseFrame userFrame, PoseFrame visualFrame)
         {
             if (activeSettings == null)
             {
@@ -224,15 +247,115 @@ namespace RehabTrainer.Math
                 return;
             }
 
-            // 1. Compute user's confidence-weighted bilateral primary joint angle (works frontally and from either profile)
-            bool hasPrimaryAngle = PoseMathUtils.TryCalculateBilateralPrimaryAngle(
-                in userFrame,
-                activeSettings.PrimaryJointA,
-                activeSettings.PrimaryJointB,
-                activeSettings.PrimaryJointC,
-                out float measuredPrimaryAngleDeg,
-                minLandmarkVisibility,
-                activeSettings.IsBilateral);
+            // 1. Compute user's primary joint angle.
+            // For Affondi, frontal monocular 3D world landmarks under-predict Z knee bend when stepping toward the camera
+            // (especially when ankles are cropped at the bottom of the screen), while 2D camera-plane thigh vertical length
+            // foreshortens reliably from ~1.0x torso height (standing) down to ~0.55x torso height (90° lunge).
+            bool hasPrimaryAngle;
+            float measuredPrimaryAngleDeg;
+            float leftForeshortenedDeg = 180f;
+            float rightForeshortenedDeg = 180f;
+            bool hasForeshortening = false;
+
+            if (activeSettings.ExerciseType == ExerciseType.Affondi)
+            {
+                // In lateral profile / 45° views, only trust the higher-confidence (camera-facing) leg's 3D Hip-Knee-Ankle
+                // when its ankle is clearly inside the frame (>= 0.85), avoiding occluded far-leg or cropped-ankle artifacts.
+                const float reliableAnkleVis = 0.85f;
+                const float minSagittalSpreadMeters = 0.18f;
+                float lSpreadX = Mathf.Abs(userFrame.GetLandmark(PoseLandmark.LeftHip).x - userFrame.GetLandmark(PoseLandmark.LeftAnkle).x);
+                float rSpreadX = Mathf.Abs(userFrame.GetLandmark(PoseLandmark.RightHip).x - userFrame.GetLandmark(PoseLandmark.RightAnkle).x);
+
+                float leftKneeDeg = 180f;
+                float rightKneeDeg = 180f;
+                float leftKneeConf = 0f;
+                float rightKneeConf = 0f;
+                bool hasLKnee = lSpreadX >= minSagittalSpreadMeters && PoseMathUtils.TryCalculateJointAngleWithConfidence(
+                    in userFrame, PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle,
+                    out leftKneeDeg, out leftKneeConf, reliableAnkleVis);
+                bool hasRKnee = rSpreadX >= minSagittalSpreadMeters && PoseMathUtils.TryCalculateJointAngleWithConfidence(
+                    in userFrame, PoseLandmark.RightHip, PoseLandmark.RightKnee, PoseLandmark.RightAnkle,
+                    out rightKneeDeg, out rightKneeConf, reliableAnkleVis);
+
+                float bestFlexionDeg = float.MaxValue;
+                if (hasLKnee && hasRKnee)
+                {
+                    // Prefer the clearly camera-facing leg if one has significantly higher confidence
+                    if (leftKneeConf > rightKneeConf + 0.06f)
+                        bestFlexionDeg = leftKneeDeg;
+                    else if (rightKneeConf > leftKneeConf + 0.06f)
+                        bestFlexionDeg = rightKneeDeg;
+                    else
+                        bestFlexionDeg = Mathf.Min(leftKneeDeg, rightKneeDeg);
+                }
+                else if (hasLKnee)
+                {
+                    bestFlexionDeg = leftKneeDeg;
+                }
+                else if (hasRKnee)
+                {
+                    bestFlexionDeg = rightKneeDeg;
+                }
+
+                bool torsoUpright = true;
+                if (PoseMathUtils.TryGetMidHip(in userFrame, out Vector3 mHip, minLandmarkVisibility))
+                {
+                    bool hasLS = userFrame.GetVisibility(PoseLandmark.LeftShoulder) >= minLandmarkVisibility;
+                    bool hasRS = userFrame.GetVisibility(PoseLandmark.RightShoulder) >= minLandmarkVisibility;
+                    if (hasLS || hasRS)
+                    {
+                        Vector3 mShoulder = (hasLS && hasRS)
+                            ? (userFrame.GetLandmark(PoseLandmark.LeftShoulder) + userFrame.GetLandmark(PoseLandmark.RightShoulder)) * 0.5f
+                            : (hasLS ? userFrame.GetLandmark(PoseLandmark.LeftShoulder) : userFrame.GetLandmark(PoseLandmark.RightShoulder));
+                        Vector3 spineVec = mShoulder - mHip;
+                        if (spineVec.sqrMagnitude > 0.01f)
+                        {
+                            torsoUpright = Mathf.Abs(Vector3.Dot(spineVec.normalized, Vector3.up)) >= 0.78f;
+                        }
+                    }
+                }
+
+                if (torsoUpright)
+                {
+                    // Auto-calibrated camera-plane thigh foreshortening + vertical center-of-mass drop
+                    // (perspective magnification when stepping toward the camera enlarges the front thigh, while shoulders & hips drop by ~25-35% of torso height)
+                    PoseFrame projFrame = visualFrame.IsValid ? visualFrame : userFrame;
+                    if (TryComputeFrontalLungeForeshortening(
+                            in projFrame,
+                            minLandmarkVisibility,
+                            ref calibratedStandingThighRatio,
+                            ref calibratedStandingBodyY,
+                            ref hasCalibratedStandingBodyY,
+                            out leftForeshortenedDeg,
+                            out rightForeshortenedDeg))
+                    {
+                        hasForeshortening = true;
+                        bestFlexionDeg = Mathf.Min(bestFlexionDeg, Mathf.Min(leftForeshortenedDeg, rightForeshortenedDeg));
+                    }
+                }
+
+                if (bestFlexionDeg < float.MaxValue)
+                {
+                    measuredPrimaryAngleDeg = bestFlexionDeg;
+                    hasPrimaryAngle = true;
+                }
+                else
+                {
+                    measuredPrimaryAngleDeg = primaryJointAngleDeg;
+                    hasPrimaryAngle = false;
+                }
+            }
+            else
+            {
+                hasPrimaryAngle = PoseMathUtils.TryCalculateBilateralPrimaryAngle(
+                    in userFrame,
+                    activeSettings.PrimaryJointA,
+                    activeSettings.PrimaryJointB,
+                    activeSettings.PrimaryJointC,
+                    out measuredPrimaryAngleDeg,
+                    minLandmarkVisibility,
+                    activeSettings.IsBilateral);
+            }
 
             if (hasPrimaryAngle)
             {
@@ -258,7 +381,10 @@ namespace RehabTrainer.Math
                 activeSettings.ExerciseType,
                 ghostAnimator,
                 activeSettings,
-                out refMotion);
+                out refMotion,
+                activeSideIndex);
+
+            bool isAffondi = activeSettings.ExerciseType == ExerciseType.Affondi;
 
             ReferencePoseSample refSample = default;
             bool hasPhaseSample = hasRefMotion &&
@@ -268,9 +394,34 @@ namespace RehabTrainer.Math
                                       in userFrame,
                                       minLandmarkVisibility,
                                       out refSample,
-                                      out _);
+                                      out _,
+                                      allowMirrorMatch: isAffondi);
 
-            // 3. Evaluate all biomechanical angle rules in parallel (confidence-weighted by vis^4)
+            // 3. Confidence-weighted, torso-normalized, yaw-aligned 3D trajectory deviation on exercise-specific TrackedJoints
+            float meanDeviationMm = 0f;
+            PoseLandmark worstSpatialJoint = activeSettings.PrimaryJointB;
+            Vector3 worstCorrectionDir = Vector3.zero;
+            float worstSpatialDevMm = 0f;
+            bool matchedMirrored = false;
+
+            if (hasPhaseSample)
+            {
+                meanDeviationMm = referenceLibrary.ComputePhaseDeviationMm(
+                    in userFrame,
+                    in refSample,
+                    activeSettings.TrackedJoints,
+                    minLandmarkVisibility,
+                    out worstSpatialJoint,
+                    out worstCorrectionDir,
+                    out worstSpatialDevMm,
+                    out matchedMirrored,
+                    errorAlertMinVisibility,
+                    allowMirrorMatch: isAffondi);
+            }
+
+            bool hasSpatialViolation = hasPhaseSample && worstSpatialDevMm > activeSettings.JointDeviationToleranceMm;
+
+            // 4. Evaluate all biomechanical angle rules in parallel (confidence-weighted by vis^4)
             float weightedAngleErrorSum = 0f;
             float totalAngleWeight = 0f;
             bool hasAngleViolation = false;
@@ -283,6 +434,20 @@ namespace RehabTrainer.Math
             for (int i = 0; i < rules.Count; i++)
             {
                 AngleRule rule = rules[i];
+
+                // In frontal Affondi with feet cropped or Z-occluded behind the body, BlazePose world3D cannot observe
+                // the back shin bending backward in +Z and reports ~160° on the rear knee even in a deep 90/90 lunge.
+                // Only run raw 3D Hip-Knee-Ankle angle checks on Affondi when seen from a lateral profile with high ankle confidence.
+                if (isAffondi && (rule.JointB == PoseLandmark.LeftKnee || rule.JointB == PoseLandmark.RightKnee))
+                {
+                    float ankleVis = userFrame.GetVisibility(rule.JointC);
+                    float sagittalSpreadX = Mathf.Abs(userFrame.GetLandmark(rule.JointA).x - userFrame.GetLandmark(rule.JointC).x);
+                    if (ankleVis < 0.85f || sagittalSpreadX < 0.16f)
+                    {
+                        continue;
+                    }
+                }
+
                 if (!PoseMathUtils.TryCalculateJointAngleWithConfidence(
                         in userFrame, rule.JointA, rule.JointB, rule.JointC,
                         out float userAngle, out float ruleConf, minLandmarkVisibility))
@@ -290,9 +455,13 @@ namespace RehabTrainer.Math
                     continue;
                 }
 
+                PoseLandmark refA = matchedMirrored ? PoseMathUtils.GetMirroredLandmark(rule.JointA) : rule.JointA;
+                PoseLandmark refB = matchedMirrored ? PoseMathUtils.GetMirroredLandmark(rule.JointB) : rule.JointB;
+                PoseLandmark refC = matchedMirrored ? PoseMathUtils.GetMirroredLandmark(rule.JointC) : rule.JointC;
+
                 float referenceAngle;
                 if (hasPhaseSample && PoseMathUtils.TryCalculateJointAngle(
-                        in refSample.canonicalFrame, rule.JointA, rule.JointB, rule.JointC,
+                        in refSample.canonicalFrame, refA, refB, refC,
                         out float cachedPhaseAngle, 0.4f))
                 {
                     referenceAngle = cachedPhaseAngle;
@@ -322,8 +491,56 @@ namespace RehabTrainer.Math
                 }
             }
 
-            // Optional data-driven bilateral symmetry check (high visibility required on BOTH sides)
-            if (enableBilateralSymmetryCheck && TryEvaluateSymmetryError(
+            // Additional clinical check: torso forward lean during Affondi (gravity-relative, independent of which leg is forward)
+            if (isAffondi && PoseMathUtils.TryGetMidHip(in userFrame, out Vector3 affMidHip, minLandmarkVisibility))
+            {
+                bool hasLS = userFrame.GetVisibility(PoseLandmark.LeftShoulder) >= reqAlertVis;
+                bool hasRS = userFrame.GetVisibility(PoseLandmark.RightShoulder) >= reqAlertVis;
+                if (hasLS || hasRS)
+                {
+                    Vector3 affMidShoulder = (hasLS && hasRS)
+                        ? (userFrame.GetLandmark(PoseLandmark.LeftShoulder) + userFrame.GetLandmark(PoseLandmark.RightShoulder)) * 0.5f
+                        : (hasLS ? userFrame.GetLandmark(PoseLandmark.LeftShoulder) : userFrame.GetLandmark(PoseLandmark.RightShoulder));
+                    Vector3 affSpine = affMidShoulder - affMidHip;
+                    if (affSpine.sqrMagnitude > 0.01f)
+                    {
+                        float trunkTiltDeg = Vector3.Angle(affSpine, Vector3.up);
+                        const float maxAllowedTrunkTiltDeg = 28f;
+                        if (trunkTiltDeg > maxAllowedTrunkTiltDeg)
+                        {
+                            float tiltExcess = trunkTiltDeg - maxAllowedTrunkTiltDeg;
+                            weightedAngleErrorSum += trunkTiltDeg;
+                            totalAngleWeight += 1f;
+                            if (tiltExcess > worstAngleExcess)
+                            {
+                                worstAngleExcess = tiltExcess;
+                                hasAngleViolation = true;
+                                worstAngleJoint = hasLS ? PoseLandmark.LeftShoulder : PoseLandmark.RightShoulder;
+                                angleErrorMessage = "Mantieni il busto eretto durante l'affondo!";
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Determine whether the user is facing mostly frontally (shoulder span in screen X >= 0.24m).
+            // At 45° oblique or 90° side profile, the far-side limbs are partially occluded behind the torso,
+            // so bilateral symmetry and frontal knee valgus checks must be skipped to prevent false errors.
+            bool isFrontalCameraView = true;
+            if (userFrame.GetVisibility(PoseLandmark.LeftShoulder) >= minLandmarkVisibility &&
+                userFrame.GetVisibility(PoseLandmark.RightShoulder) >= minLandmarkVisibility)
+            {
+                float shoulderSpanX = Mathf.Abs(
+                    userFrame.GetLandmark(PoseLandmark.LeftShoulder).x -
+                    userFrame.GetLandmark(PoseLandmark.RightShoulder).x);
+                isFrontalCameraView = shoulderSpanX >= 0.24f;
+            }
+
+            // Optional data-driven bilateral symmetry check (only in frontal view, and skip unilateral exercises like Affondi)
+            if (enableBilateralSymmetryCheck &&
+                isFrontalCameraView &&
+                activeSettings.ExerciseType != ExerciseType.Affondi &&
+                TryEvaluateSymmetryError(
                     in userFrame, out float symErrorDeg, out float symConf, out PoseLandmark symJoint, out string symMessage))
             {
                 float symW = symConf * symConf * symConf * symConf;
@@ -340,11 +557,12 @@ namespace RehabTrainer.Math
                 }
             }
 
-            // Additional clinical check: frontal-plane knee valgus during Squat / Snatch
+            // Additional clinical check: frontal-plane knee valgus during Squat / Snatch (frontal camera views only)
             bool hasValgusViolation = false;
             PoseLandmark valgusKnee = PoseLandmark.LeftKnee;
             Vector3 valgusOutwardDir = Vector3.zero;
-            if ((activeSettings.ExerciseType == ExerciseType.AirSquat || activeSettings.ExerciseType == ExerciseType.Snatch) &&
+            if (isFrontalCameraView &&
+                (activeSettings.ExerciseType == ExerciseType.AirSquat || activeSettings.ExerciseType == ExerciseType.Snatch) &&
                 hasPrimaryAngle &&
                 PoseMathUtils.TryDetectKneeValgus(in userFrame, primaryJointAngleDeg, out valgusKnee, out valgusOutwardDir, minLandmarkVisibility))
             {
@@ -354,27 +572,6 @@ namespace RehabTrainer.Math
             }
 
             float meanAngleErrorDeg = totalAngleWeight > 1e-5f ? weightedAngleErrorSum / totalAngleWeight : 0f;
-
-            // 4. Confidence-weighted, torso-normalized, yaw-aligned 3D trajectory deviation on exercise-specific TrackedJoints
-            float meanDeviationMm = 0f;
-            PoseLandmark worstSpatialJoint = activeSettings.PrimaryJointB;
-            Vector3 worstCorrectionDir = Vector3.zero;
-            float worstSpatialDevMm = 0f;
-
-            if (hasPhaseSample)
-            {
-                meanDeviationMm = referenceLibrary.ComputePhaseDeviationMm(
-                    in userFrame,
-                    in refSample,
-                    activeSettings.TrackedJoints,
-                    minLandmarkVisibility,
-                    out worstSpatialJoint,
-                    out worstCorrectionDir,
-                    out worstSpatialDevMm,
-                    errorAlertMinVisibility);
-            }
-
-            bool hasSpatialViolation = hasPhaseSample && worstSpatialDevMm > activeSettings.JointDeviationToleranceMm;
 
             // 4b. Gravity-relative body orientation check (prevents e.g. standing Squat from scoring high on Push-Up/Plank)
             bool hasOrientationViolation = CheckBodyOrientationViolation(
@@ -549,7 +746,7 @@ namespace RehabTrainer.Math
 
             if (ghostAnimator != null)
             {
-                referenceLibrary.TryGetOrBakeMotion(settings.ExerciseType, ghostAnimator, settings, out _);
+                referenceLibrary.TryGetOrBakeMotion(settings.ExerciseType, ghostAnimator, settings, out _, activeSideIndex);
             }
 
             jitterTracker.Reset();
@@ -621,6 +818,142 @@ namespace RehabTrainer.Math
             }
         }
 
+        /// <summary>
+        /// Estimates left and right leg flexion angles from camera-plane vertical thigh foreshortening
+        /// normalized against the user's own standing thigh-to-torso vertical ratio (~1.15-1.25x in BlazePose 2D).
+        /// Stepping forward into a frontal lunge foreshortens the front thigh to ~60% of its standing vertical span (~95°).
+        /// </summary>
+        private static bool TryComputeFrontalLungeForeshortening(
+            in PoseFrame projFrame,
+            float minVis,
+            ref float standingThighRatio,
+            ref float standingBodyY,
+            ref bool hasStandingBodyY,
+            out float leftFlexionDeg,
+            out float rightFlexionDeg)
+        {
+            leftFlexionDeg = 180f;
+            rightFlexionDeg = 180f;
+
+            if (!projFrame.IsValid)
+                return false;
+
+            bool hasLS = projFrame.GetVisibility(PoseLandmark.LeftShoulder) >= minVis;
+            bool hasRS = projFrame.GetVisibility(PoseLandmark.RightShoulder) >= minVis;
+            bool hasLH = projFrame.GetVisibility(PoseLandmark.LeftHip) >= minVis;
+            bool hasRH = projFrame.GetVisibility(PoseLandmark.RightHip) >= minVis;
+
+            if ((!hasLS && !hasRS) || (!hasLH && !hasRH))
+                return false;
+
+            float shoulderY = (hasLS && hasRS)
+                ? (projFrame.GetLandmark(PoseLandmark.LeftShoulder).y + projFrame.GetLandmark(PoseLandmark.RightShoulder).y) * 0.5f
+                : (hasLS ? projFrame.GetLandmark(PoseLandmark.LeftShoulder).y : projFrame.GetLandmark(PoseLandmark.RightShoulder).y);
+
+            float hipY = (hasLH && hasRH)
+                ? (projFrame.GetLandmark(PoseLandmark.LeftHip).y + projFrame.GetLandmark(PoseLandmark.RightHip).y) * 0.5f
+                : (hasLH ? projFrame.GetLandmark(PoseLandmark.LeftHip).y : projFrame.GetLandmark(PoseLandmark.RightHip).y);
+
+            float torsoSpanY = shoulderY - hipY;
+            if (torsoSpanY <= 1e-4f)
+                return false;
+
+            // Track vertical center-of-mass (mid-torso Y) relative to torso height:
+            // When lunging down, the upright torso drops downward on screen by ~0.20-0.38x torsoSpanY.
+            float bodyCenterY = (shoulderY + hipY) * 0.5f;
+            if (!hasStandingBodyY)
+            {
+                standingBodyY = bodyCenterY;
+                hasStandingBodyY = true;
+            }
+            else if (bodyCenterY > standingBodyY)
+            {
+                // Quickly lock onto the user's highest upright standing height
+                standingBodyY = Mathf.Lerp(standingBodyY, bodyCenterY, 0.45f);
+            }
+            else
+            {
+                // Very slow drift (~2%/sec at 60fps) so slight camera movement adapts without losing lunge depth
+                standingBodyY = Mathf.Lerp(standingBodyY, bodyCenterY, 0.0005f);
+            }
+
+            float bodyDropNormalized = Mathf.Max(0f, (standingBodyY - bodyCenterY) / torsoSpanY);
+            float dropFlexionDeg = Mathf.Lerp(92f, 172f, 1f - Mathf.InverseLerp(0.06f, 0.28f, bodyDropNormalized));
+
+            bool gotL = false;
+            bool gotR = false;
+            float lRatio = 0f;
+            float rRatio = 0f;
+            float kneeVisReq = Mathf.Min(minVis, 0.40f);
+
+            if (hasLH && projFrame.GetVisibility(PoseLandmark.LeftKnee) >= kneeVisReq)
+            {
+                float lThighY = Mathf.Max(0f, projFrame.GetLandmark(PoseLandmark.LeftHip).y - projFrame.GetLandmark(PoseLandmark.LeftKnee).y);
+                lRatio = lThighY / torsoSpanY;
+                gotL = true;
+            }
+
+            if (hasRH && projFrame.GetVisibility(PoseLandmark.RightKnee) >= kneeVisReq)
+            {
+                float rThighY = Mathf.Max(0f, projFrame.GetLandmark(PoseLandmark.RightHip).y - projFrame.GetLandmark(PoseLandmark.RightKnee).y);
+                rRatio = rThighY / torsoSpanY;
+                gotR = true;
+            }
+
+            if (!gotL && !gotR)
+            {
+                leftFlexionDeg = dropFlexionDeg;
+                rightFlexionDeg = dropFlexionDeg;
+                return true;
+            }
+
+            float minLegRatio = (gotL && gotR) ? Mathf.Min(lRatio, rRatio) : (gotL ? lRatio : rRatio);
+            float maxLegRatio = (gotL && gotR) ? Mathf.Max(lRatio, rRatio) : minLegRatio;
+
+            if (standingThighRatio <= 0.01f)
+            {
+                standingThighRatio = Mathf.Clamp(maxLegRatio, 0.65f, 1.35f);
+            }
+            else
+            {
+                if (minLegRatio > standingThighRatio)
+                {
+                    standingThighRatio = Mathf.Lerp(standingThighRatio, Mathf.Clamp(minLegRatio, 0.65f, 1.35f), 0.35f);
+                }
+                else if (gotL && gotR && Mathf.Abs(lRatio - rRatio) < 0.08f && bodyDropNormalized < 0.05f)
+                {
+                    float avgSymmetric = (lRatio + rRatio) * 0.5f;
+                    standingThighRatio = Mathf.Lerp(standingThighRatio, Mathf.Clamp(avgSymmetric, 0.65f, 1.35f), 0.12f);
+                }
+            }
+
+            float refStanding = Mathf.Max(0.50f, standingThighRatio);
+
+            if (gotL)
+            {
+                float normL = lRatio / refStanding;
+                float thighDegL = Mathf.Lerp(92f, 172f, Mathf.InverseLerp(0.70f, 0.90f, normL));
+                leftFlexionDeg = Mathf.Min(thighDegL, dropFlexionDeg);
+            }
+            else
+            {
+                leftFlexionDeg = dropFlexionDeg;
+            }
+
+            if (gotR)
+            {
+                float normR = rRatio / refStanding;
+                float thighDegR = Mathf.Lerp(92f, 172f, Mathf.InverseLerp(0.70f, 0.90f, normR));
+                rightFlexionDeg = Mathf.Min(thighDegR, dropFlexionDeg);
+            }
+            else
+            {
+                rightFlexionDeg = dropFlexionDeg;
+            }
+
+            return true;
+        }
+
         private static bool CheckBodyOrientationViolation(
             in PoseFrame userFrame,
             ExerciseType exercise,
@@ -632,7 +965,8 @@ namespace RehabTrainer.Math
             bool requiresHorizontal = exercise == ExerciseType.PushUp || exercise == ExerciseType.Plank;
             bool requiresUpright = exercise == ExerciseType.AirSquat
                                 || exercise == ExerciseType.KettlebellSwing
-                                || exercise == ExerciseType.Snatch;
+                                || exercise == ExerciseType.Snatch
+                                || exercise == ExerciseType.Affondi;
 
             if (!requiresHorizontal && !requiresUpright)
                 return false;
@@ -682,6 +1016,7 @@ namespace RehabTrainer.Math
                 case ExerciseType.Situps:          return "Solleva un po' di più il busto verso le ginocchia!";
                 case ExerciseType.KettlebellSwing: return "Estendi completamente le anche in chiusura!";
                 case ExerciseType.Snatch:          return "Completa l'accosciata e la distensione!";
+                case ExerciseType.Affondi:         return "Scendi un po' di più con il ginocchio per completare l'affondo!";
                 default:                           return "Completa tutta l'escursione del movimento!";
             }
         }

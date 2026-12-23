@@ -59,7 +59,8 @@ namespace RehabTrainer.Editor
             ExerciseType.Plank,
             ExerciseType.Situps,
             ExerciseType.KettlebellSwing,
-            ExerciseType.Snatch
+            ExerciseType.Snatch,
+            ExerciseType.Affondi
         };
 
         private struct ThemeSprites
@@ -1567,6 +1568,7 @@ namespace RehabTrainer.Editor
                 WorkoutUIManager.GetExerciseDisplayName(ExerciseType.Situps),
                 WorkoutUIManager.GetExerciseDisplayName(ExerciseType.KettlebellSwing),
                 WorkoutUIManager.GetExerciseDisplayName(ExerciseType.Snatch),
+                WorkoutUIManager.GetExerciseDisplayName(ExerciseType.Affondi),
                 "Circuito"
             };
             exerciseDropdown = CreateRoundedDropdown("ExerciseFilterDropdown", filterRow.transform, dropdownOptions, sprites, new Vector2(692f, 88f));

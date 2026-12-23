@@ -41,6 +41,7 @@ namespace RehabTrainer.AR_UI
 
         public Animator ActiveAnimator { get; private set; }
         public ExerciseType CurrentExercise { get; private set; } = ExerciseType.AirSquat;
+        public int CurrentSideIndex { get; private set; } = 0;
         public AvatarGender CurrentGender { get; private set; } = AvatarGender.Male;
         public bool IsPlaying => _isPlaying;
 
@@ -84,6 +85,7 @@ namespace RehabTrainer.AR_UI
             if (uiManager != null)
             {
                 uiManager.OnExerciseSelected += HandleExerciseSelected;
+                uiManager.OnExerciseSideChanged += HandleExerciseSideChanged;
                 uiManager.OnSetStarted += HandleSetStarted;
                 uiManager.OnRestStarted += HandleRestStarted;
                 uiManager.OnWorkoutEnded += HandleWorkoutEnded;
@@ -104,6 +106,7 @@ namespace RehabTrainer.AR_UI
             if (uiManager != null)
             {
                 uiManager.OnExerciseSelected -= HandleExerciseSelected;
+                uiManager.OnExerciseSideChanged -= HandleExerciseSideChanged;
                 uiManager.OnSetStarted -= HandleSetStarted;
                 uiManager.OnRestStarted -= HandleRestStarted;
                 uiManager.OnWorkoutEnded -= HandleWorkoutEnded;
@@ -195,8 +198,25 @@ namespace RehabTrainer.AR_UI
         /// </summary>
         public void SetExercise(ExerciseType exercise)
         {
+            SetExerciseSide(exercise, 0);
+        }
+
+        /// <summary>
+        /// Switches the active exercise animation and side (e.g. Affondi: 0 = Destra, 1 = Sinistra).
+        /// </summary>
+        public void SetExerciseSide(ExerciseType exercise, int sideIndex)
+        {
             CurrentExercise = exercise;
-            SetExerciseByIndex((int)exercise);
+            CurrentSideIndex = sideIndex;
+            SetExerciseByIndex(GetAnimatorExerciseIndex(exercise, sideIndex));
+        }
+
+        public static int GetAnimatorExerciseIndex(ExerciseType exercise, int sideIndex = 0)
+        {
+            if (exercise == ExerciseType.Affondi && sideIndex == 1)
+                return 7;
+
+            return (int)exercise;
         }
 
         /// <summary>
@@ -242,7 +262,7 @@ namespace RehabTrainer.AR_UI
         {
             CurrentGender = gender;
             ApplyActiveGenderAvatar();
-            SetExercise(CurrentExercise);
+            SetExerciseSide(CurrentExercise, CurrentSideIndex);
             SetPlaybackSpeed(_isPlaying ? defaultPlaybackSpeed : 0f);
         }
 
@@ -441,7 +461,7 @@ namespace RehabTrainer.AR_UI
             bool newlyActivated = (showMale && !maleWasActive) || (showFemale && !femaleWasActive);
             if (newlyActivated && ActiveAnimator != null)
             {
-                SetExercise(CurrentExercise);
+                SetExerciseSide(CurrentExercise, CurrentSideIndex);
                 ActiveAnimator.speed = _isPlaying ? defaultPlaybackSpeed : 0f;
             }
         }
@@ -473,11 +493,16 @@ namespace RehabTrainer.AR_UI
             PauseAnimation();
         }
 
+        private void HandleExerciseSideChanged(ExerciseType exercise, int sideIndex)
+        {
+            SetExerciseSide(exercise, sideIndex);
+        }
+
         private void HandleSetStarted(int currentSet, int totalSets)
         {
             _isInWorkoutScreen = true;
             RefreshVisibility();
-            SetExercise(CurrentExercise);
+            SetExerciseSide(CurrentExercise, CurrentSideIndex);
             ResumeAnimation();
         }
 

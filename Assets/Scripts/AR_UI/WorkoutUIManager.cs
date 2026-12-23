@@ -6,6 +6,9 @@ using RehabTrainer.Core;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
 
 namespace RehabTrainer.AR_UI
 {
@@ -261,6 +264,7 @@ namespace RehabTrainer.AR_UI
         [SerializeField] private TMP_Text summaryPainValueText;
         [SerializeField] private Button retryButton;
         [SerializeField] private Button backToMenuButton;
+        [SerializeField] private Button summaryChooseExerciseButton;
 
         [Header("Results Panel Controls (Stats, Dropdown Filter & Date Groups)")]
         [SerializeField] private TMP_Text resultsTotalSessionsText;
@@ -304,6 +308,7 @@ namespace RehabTrainer.AR_UI
 
         // Public Events
         public event Action<ExerciseType> OnExerciseSelected;
+        public event Action<ExerciseType, int> OnExerciseSideChanged;
         public event Action<ExerciseType> OnWorkoutStarted;
         public event Action<int, int> OnSetStarted;
         public event Action OnRestStarted;
@@ -322,6 +327,7 @@ namespace RehabTrainer.AR_UI
         public UIState CurrentState { get; private set; } = UIState.Home;
         public WorkoutPhase CurrentPhase { get; private set; } = WorkoutPhase.Ready;
         public ExerciseType CurrentExercise { get; private set; } = ExerciseType.AirSquat;
+        public int ActiveSideIndex { get; private set; } = 0;
         public bool IsGuideModalOpen => _isPausedByGuide || (guideModal != null && guideModal.IsOpen);
         public bool IsWorkoutActive => CurrentState == UIState.Workout && CurrentPhase == WorkoutPhase.Active && !_isPausedByGuide;
 
@@ -346,6 +352,8 @@ namespace RehabTrainer.AR_UI
         private float _countdownRemaining;
         private float _restRemaining;
         private bool _isPausedByGuide;
+        private bool _isSideSwitchCountdown;
+        private const int SideSwitchCountdownSeconds = 5;
 
         // Session statistics
         private int _currentSetReps;
@@ -395,6 +403,9 @@ namespace RehabTrainer.AR_UI
         private RectTransform _restOverlayRt;
         private bool _isLandscapeWorkout;
         private bool _appliedLandscapeLayout;
+        private GameObject _exitConfirmModal;
+        private Button _exitCancelButton;
+        private Button _exitConfirmButton;
 
         public bool IsLandscapeWorkout => _isLandscapeWorkout;
 
@@ -402,6 +413,7 @@ namespace RehabTrainer.AR_UI
         {
             Application.targetFrameRate = 60;
             Screen.orientation = ScreenOrientation.Portrait;
+            Screen.sleepTimeout = SleepTimeout.NeverSleep;
             _targetBarColor = greenColor;
             if (animationFX == null)
                 animationFX = GetComponent<UIAnimationFX>() ?? gameObject.AddComponent<UIAnimationFX>();
@@ -412,7 +424,401 @@ namespace RehabTrainer.AR_UI
             LoadSettings();
             LoadSessionHistory();
             LoadSavedCircuits();
+            EnsureAffondiUIButtons();
+            EnsureExtraSummaryAndExitUI();
             BindControls();
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (hasFocus)
+                Screen.sleepTimeout = SleepTimeout.NeverSleep;
+        }
+
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            if (!pauseStatus)
+                Screen.sleepTimeout = SleepTimeout.NeverSleep;
+        }
+
+        private void OnApplicationQuit()
+        {
+            Screen.sleepTimeout = SleepTimeout.SystemSetting;
+        }
+
+        /// <summary>
+        /// Ensures Affondi is available in the single-exercise list, circuit chips, and results dropdown
+        /// even if the scene has not been rebuilt with BuildTestUI yet.
+        /// </summary>
+        private void EnsureAffondiUIButtons()
+        {
+            if (exerciseButtons != null && exerciseButtons.Length > 0)
+            {
+                bool hasAffondi = false;
+                for (int i = 0; i < exerciseButtons.Length; i++)
+                {
+                    if (exerciseButtons[i].exercise == ExerciseType.Affondi)
+                    {
+                        hasAffondi = true;
+                        break;
+                    }
+                }
+
+                if (!hasAffondi)
+                {
+                    ExerciseButtonBinding template = exerciseButtons[exerciseButtons.Length - 1];
+                    if (template.button != null)
+                    {
+                        GameObject cloneGo = Instantiate(template.button.gameObject, template.button.transform.parent);
+                        cloneGo.name = "Btn_Affondi";
+                        Button cloneBtn = cloneGo.GetComponent<Button>();
+                        Image cloneBg = cloneGo.GetComponent<Image>();
+                        TMP_Text cloneLabel = cloneGo.GetComponentInChildren<TMP_Text>(true);
+                        if (cloneLabel != null)
+                            cloneLabel.text = GetExerciseDisplayName(ExerciseType.Affondi);
+
+                        Transform starTr = cloneGo.transform.Find("RecommendedStar");
+                        GameObject cloneStar = starTr != null ? starTr.gameObject : null;
+                        if (cloneStar != null)
+                            cloneStar.SetActive(false);
+
+                        Array.Resize(ref exerciseButtons, exerciseButtons.Length + 1);
+                        exerciseButtons[exerciseButtons.Length - 1] = new ExerciseButtonBinding
+                        {
+                            exercise = ExerciseType.Affondi,
+                            button = cloneBtn,
+                            background = cloneBg,
+                            recommendedStarIcon = cloneStar
+                        };
+                    }
+                }
+            }
+
+            if (circuitExerciseChips != null && circuitExerciseChips.Length > 0)
+            {
+                bool hasAffondiChip = false;
+                for (int i = 0; i < circuitExerciseChips.Length; i++)
+                {
+                    if (circuitExerciseChips[i].exercise == ExerciseType.Affondi)
+                    {
+                        hasAffondiChip = true;
+                        break;
+                    }
+                }
+
+                if (!hasAffondiChip)
+                {
+                    CircuitExerciseChipBinding template = circuitExerciseChips[circuitExerciseChips.Length - 1];
+                    if (template.button != null)
+                    {
+                        GameObject cloneGo = Instantiate(template.button.gameObject, template.button.transform.parent);
+                        cloneGo.name = "Chip_Affondi";
+                        Button cloneBtn = cloneGo.GetComponent<Button>();
+                        Image cloneBg = cloneGo.GetComponent<Image>();
+                        TMP_Text cloneLabel = cloneGo.GetComponentInChildren<TMP_Text>(true);
+                        if (cloneLabel != null)
+                            cloneLabel.text = GetExerciseDisplayName(ExerciseType.Affondi);
+
+                        Array.Resize(ref circuitExerciseChips, circuitExerciseChips.Length + 1);
+                        circuitExerciseChips[circuitExerciseChips.Length - 1] = new CircuitExerciseChipBinding
+                        {
+                            exercise = ExerciseType.Affondi,
+                            button = cloneBtn,
+                            background = cloneBg,
+                            label = cloneLabel
+                        };
+                    }
+                }
+            }
+
+            if (resultsExerciseDropdown != null && resultsExerciseDropdown.options != null)
+            {
+                string affondiName = GetExerciseDisplayName(ExerciseType.Affondi);
+                bool hasOption = false;
+                for (int i = 0; i < resultsExerciseDropdown.options.Count; i++)
+                {
+                    if (string.Equals(resultsExerciseDropdown.options[i].text, affondiName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasOption = true;
+                        break;
+                    }
+                }
+
+                if (!hasOption)
+                {
+                    int insertIdx = Mathf.Max(0, resultsExerciseDropdown.options.Count - 1);
+                    resultsExerciseDropdown.options.Insert(insertIdx, new TMP_Dropdown.OptionData(affondiName));
+                }
+            }
+        }
+
+        private static bool WasBackButtonPressedThisFrame()
+        {
+#if ENABLE_INPUT_SYSTEM
+            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
+                return true;
+#endif
+#if ENABLE_LEGACY_INPUT_MANAGER
+            if (Input.GetKeyDown(KeyCode.Escape))
+                return true;
+#endif
+            return false;
+        }
+
+        private void HandleBackButtonPressed()
+        {
+            if (_exitConfirmModal != null && _exitConfirmModal.activeSelf)
+            {
+                HideExitConfirmModal();
+                return;
+            }
+
+            if (onboardingManager != null && onboardingManager.gameObject.activeInHierarchy)
+                return;
+
+            switch (CurrentState)
+            {
+                case UIState.Home:
+                    ShowExitConfirmModal();
+                    break;
+                case UIState.ExerciseSelect:
+                case UIState.Profile:
+                case UIState.Results:
+                case UIState.Settings:
+                case UIState.Summary:
+                    ShowHome();
+                    break;
+                case UIState.ExerciseSetup:
+                case UIState.SavedCircuits:
+                case UIState.CircuitStep:
+                    ShowExerciseSelect();
+                    break;
+                case UIState.CircuitConfig:
+                    ReturnToCircuitComposition();
+                    break;
+                case UIState.Workout:
+                    if (guideModal != null && guideModal.IsOpen)
+                        guideModal.Close();
+                    break;
+            }
+        }
+
+        private void ShowExitConfirmModal()
+        {
+            if (_exitConfirmModal == null)
+                return;
+
+            _exitConfirmModal.transform.SetAsLastSibling();
+            _exitConfirmModal.SetActive(true);
+        }
+
+        private void HideExitConfirmModal()
+        {
+            if (_exitConfirmModal != null)
+                _exitConfirmModal.SetActive(false);
+        }
+
+        private void QuitApplication()
+        {
+            Screen.sleepTimeout = SleepTimeout.SystemSetting;
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
+        }
+
+        private void EnsureExtraSummaryAndExitUI()
+        {
+            // 1. Add "Scegli altro esercizio" button on Summary panel above Retry / Home row
+            if (summaryChooseExerciseButton == null && retryButton != null)
+            {
+                Transform buttonsRow = retryButton.transform.parent;
+                Transform summaryCard = buttonsRow != null ? buttonsRow.parent : (summaryPanel != null ? summaryPanel.transform : null);
+                if (summaryCard != null)
+                {
+                    GameObject chooseGo = Instantiate(retryButton.gameObject, summaryCard);
+                    chooseGo.name = "ChooseOtherExerciseButton";
+
+                    LayoutElement le = chooseGo.GetComponent<LayoutElement>();
+                    if (le != null)
+                        Destroy(le);
+
+                    RectTransform rt = chooseGo.GetComponent<RectTransform>();
+                    rt.anchorMin = new Vector2(0.5f, 0f);
+                    rt.anchorMax = new Vector2(0.5f, 0f);
+                    rt.pivot = new Vector2(0.5f, 0f);
+                    rt.anchoredPosition = new Vector2(0f, 214f);
+                    rt.sizeDelta = new Vector2(780f, 112f);
+
+                    UIGradient grad = chooseGo.GetComponent<UIGradient>();
+                    if (grad != null)
+                    {
+                        grad.SetColors(new Color(0.32f, 0.78f, 0.94f, 1f), new Color(0.14f, 0.58f, 0.85f, 1f));
+                    }
+                    else
+                    {
+                        Image img = chooseGo.GetComponent<Image>();
+                        if (img != null)
+                            img.color = new Color(0.18f, 0.65f, 0.87f, 1f);
+                    }
+
+                    TMP_Text lbl = chooseGo.GetComponentInChildren<TMP_Text>(true);
+                    if (lbl != null)
+                    {
+                        lbl.text = "Scegli altro esercizio";
+                        lbl.color = Color.white;
+                        lbl.fontSize = 36f;
+                    }
+
+                    summaryChooseExerciseButton = chooseGo.GetComponent<Button>();
+                }
+            }
+
+            // 2. Build Home Back-button Exit Confirmation Modal
+            if (_exitConfirmModal == null)
+            {
+                Transform canvasRoot = homePanel != null && homePanel.transform.parent != null
+                    ? homePanel.transform.parent
+                    : transform;
+
+                _exitConfirmModal = new GameObject("ExitConfirmModal", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                _exitConfirmModal.transform.SetParent(canvasRoot, false);
+                RectTransform modalRt = _exitConfirmModal.GetComponent<RectTransform>();
+                modalRt.anchorMin = Vector2.zero;
+                modalRt.anchorMax = Vector2.one;
+                modalRt.offsetMin = Vector2.zero;
+                modalRt.offsetMax = Vector2.zero;
+
+                Image scrim = _exitConfirmModal.GetComponent<Image>();
+                scrim.color = new Color(0.03f, 0.09f, 0.12f, 0.58f);
+                scrim.raycastTarget = true;
+
+                // Card container
+                GameObject cardGo = new GameObject("ExitCard", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                cardGo.transform.SetParent(_exitConfirmModal.transform, false);
+                RectTransform cardRt = cardGo.GetComponent<RectTransform>();
+                cardRt.anchorMin = new Vector2(0.5f, 0.5f);
+                cardRt.anchorMax = new Vector2(0.5f, 0.5f);
+                cardRt.pivot = new Vector2(0.5f, 0.5f);
+                cardRt.anchoredPosition = Vector2.zero;
+                cardRt.sizeDelta = new Vector2(820f, 440f);
+
+                Image cardImg = cardGo.GetComponent<Image>();
+                cardImg.color = Color.white;
+                if (summaryPanel != null)
+                {
+                    Transform sc = summaryPanel.transform.Find("SummaryCard");
+                    Image refCardImg = sc != null ? sc.GetComponent<Image>() : null;
+                    if (refCardImg != null && refCardImg.sprite != null)
+                    {
+                        cardImg.sprite = refCardImg.sprite;
+                        cardImg.type = refCardImg.type;
+                    }
+                }
+
+                TMP_FontAsset sharedFont = null;
+                if (exerciseTitleText != null) sharedFont = exerciseTitleText.font;
+                else if (homeWeeklyGoalText != null) sharedFont = homeWeeklyGoalText.font;
+                else if (summaryExerciseText != null) sharedFont = summaryExerciseText.font;
+
+                // Title
+                GameObject titleGo = new GameObject("Title", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+                titleGo.transform.SetParent(cardGo.transform, false);
+                RectTransform titleRt = titleGo.GetComponent<RectTransform>();
+                titleRt.anchorMin = new Vector2(0.5f, 1f);
+                titleRt.anchorMax = new Vector2(0.5f, 1f);
+                titleRt.pivot = new Vector2(0.5f, 1f);
+                titleRt.anchoredPosition = new Vector2(0f, -52f);
+                titleRt.sizeDelta = new Vector2(720f, 64f);
+
+                TMP_Text titleTxt = titleGo.GetComponent<TMP_Text>();
+                if (sharedFont != null) titleTxt.font = sharedFont;
+                titleTxt.text = "Uscire dall'app?";
+                titleTxt.fontSize = 46f;
+                titleTxt.fontStyle = FontStyles.Bold;
+                titleTxt.color = darkTextColor;
+                titleTxt.alignment = TextAlignmentOptions.Center;
+
+                // Message
+                GameObject msgGo = new GameObject("Message", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+                msgGo.transform.SetParent(cardGo.transform, false);
+                RectTransform msgRt = msgGo.GetComponent<RectTransform>();
+                msgRt.anchorMin = new Vector2(0.5f, 1f);
+                msgRt.anchorMax = new Vector2(0.5f, 1f);
+                msgRt.pivot = new Vector2(0.5f, 1f);
+                msgRt.anchoredPosition = new Vector2(0f, -134f);
+                msgRt.sizeDelta = new Vector2(720f, 96f);
+
+                TMP_Text msgTxt = msgGo.GetComponent<TMP_Text>();
+                if (sharedFont != null) msgTxt.font = sharedFont;
+                msgTxt.text = "Sei sicuro di voler chiudere Rehab TrA.I.ner?";
+                msgTxt.fontSize = 32f;
+                msgTxt.color = new Color(0.32f, 0.44f, 0.49f, 1f);
+                msgTxt.alignment = TextAlignmentOptions.Center;
+                msgTxt.textWrappingMode = TextWrappingModes.Normal;
+
+                // Buttons row
+                GameObject rowGo = new GameObject("ButtonsRow", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+                rowGo.transform.SetParent(cardGo.transform, false);
+                RectTransform rowRt = rowGo.GetComponent<RectTransform>();
+                rowRt.anchorMin = new Vector2(0.5f, 0f);
+                rowRt.anchorMax = new Vector2(0.5f, 0f);
+                rowRt.pivot = new Vector2(0.5f, 0f);
+                rowRt.anchoredPosition = new Vector2(0f, 52f);
+                rowRt.sizeDelta = new Vector2(720f, 114f);
+
+                HorizontalLayoutGroup hlg = rowGo.GetComponent<HorizontalLayoutGroup>();
+                hlg.spacing = 28f;
+                hlg.childAlignment = TextAnchor.MiddleCenter;
+                hlg.childControlWidth = true;
+                hlg.childControlHeight = true;
+                hlg.childForceExpandWidth = true;
+                hlg.childForceExpandHeight = true;
+
+                Button cancelTemplate = backToMenuButton != null ? backToMenuButton : retryButton;
+                Button confirmTemplate = retryButton != null ? retryButton : backToMenuButton;
+
+                if (cancelTemplate != null)
+                {
+                    GameObject cancelGo = Instantiate(cancelTemplate.gameObject, rowGo.transform);
+                    cancelGo.name = "Btn_CancelExit";
+                    TMP_Text cLbl = cancelGo.GetComponentInChildren<TMP_Text>(true);
+                    if (cLbl != null)
+                    {
+                        cLbl.text = "Annulla";
+                        cLbl.color = darkTextColor;
+                        cLbl.fontSize = 36f;
+                    }
+                    _exitCancelButton = cancelGo.GetComponent<Button>();
+                }
+
+                if (confirmTemplate != null)
+                {
+                    GameObject confirmGo = Instantiate(confirmTemplate.gameObject, rowGo.transform);
+                    confirmGo.name = "Btn_ConfirmExit";
+                    UIGradient grad = confirmGo.GetComponent<UIGradient>();
+                    if (grad != null)
+                    {
+                        grad.SetColors(new Color(0.98f, 0.44f, 0.44f, 1f), new Color(0.86f, 0.22f, 0.30f, 1f));
+                    }
+                    else
+                    {
+                        Image img = confirmGo.GetComponent<Image>();
+                        if (img != null) img.color = redColor;
+                    }
+                    TMP_Text qLbl = confirmGo.GetComponentInChildren<TMP_Text>(true);
+                    if (qLbl != null)
+                    {
+                        qLbl.text = "Esci";
+                        qLbl.color = Color.white;
+                        qLbl.fontSize = 36f;
+                    }
+                    _exitConfirmButton = confirmGo.GetComponent<Button>();
+                }
+
+                _exitConfirmModal.SetActive(false);
+            }
         }
 
         private void Start()
@@ -436,6 +842,11 @@ namespace RehabTrainer.AR_UI
 
         private void Update()
         {
+            if (WasBackButtonPressedThisFrame())
+            {
+                HandleBackButtonPressed();
+            }
+
             bool shouldUseLandscapeLayout = (CurrentState == UIState.Workout) && (_isLandscapeWorkout || Screen.width > Screen.height);
             if (shouldUseLandscapeLayout != _appliedLandscapeLayout)
             {
@@ -464,6 +875,7 @@ namespace RehabTrainer.AR_UI
 
         private void OnDestroy()
         {
+            Screen.sleepTimeout = SleepTimeout.SystemSetting;
             UnbindControls();
         }
 
@@ -547,6 +959,9 @@ namespace RehabTrainer.AR_UI
             if (summaryPainSlider != null) summaryPainSlider.onValueChanged.AddListener(HandlePainSliderChanged);
             if (retryButton != null) retryButton.onClick.AddListener(RetryLastWorkout);
             if (backToMenuButton != null) backToMenuButton.onClick.AddListener(ShowHome);
+            if (summaryChooseExerciseButton != null) summaryChooseExerciseButton.onClick.AddListener(ShowExerciseSelect);
+            if (_exitCancelButton != null) _exitCancelButton.onClick.AddListener(HideExitConfirmModal);
+            if (_exitConfirmButton != null) _exitConfirmButton.onClick.AddListener(QuitApplication);
 
             // Results controls
             if (resultsBackButton != null) resultsBackButton.onClick.AddListener(ShowHome);
@@ -627,6 +1042,9 @@ namespace RehabTrainer.AR_UI
             if (summaryPainSlider != null) summaryPainSlider.onValueChanged.RemoveAllListeners();
             if (retryButton != null) retryButton.onClick.RemoveAllListeners();
             if (backToMenuButton != null) backToMenuButton.onClick.RemoveAllListeners();
+            if (summaryChooseExerciseButton != null) summaryChooseExerciseButton.onClick.RemoveAllListeners();
+            if (_exitCancelButton != null) _exitCancelButton.onClick.RemoveAllListeners();
+            if (_exitConfirmButton != null) _exitConfirmButton.onClick.RemoveAllListeners();
             if (resultsBackButton != null) resultsBackButton.onClick.RemoveAllListeners();
             if (resultsAllFilterButton != null) resultsAllFilterButton.onClick.RemoveAllListeners();
             if (resultsExerciseDropdown != null) resultsExerciseDropdown.onValueChanged.RemoveAllListeners();
@@ -1241,14 +1659,15 @@ namespace RehabTrainer.AR_UI
         {
             _isCircuitMode = isCircuit;
             CurrentExercise = exercise;
+            ActiveSideIndex = 0;
+            _isSideSwitchCountdown = false;
             _isPausedByGuide = false;
             ResetSessionStats();
 
             if (guideModal != null && guideModal.IsOpen)
                 guideModal.Close();
 
-            if (exerciseTitleText != null)
-                exerciseTitleText.text = GetExerciseDisplayName(exercise);
+            UpdateExerciseTitleLabel();
 
             UpdateTimerLabel(0f);
             UpdateSetAndRepLabels();
@@ -1279,6 +1698,7 @@ namespace RehabTrainer.AR_UI
             SetWorkoutPhase(WorkoutPhase.Ready);
 
             OnExerciseSelected?.Invoke(exercise);
+            OnExerciseSideChanged?.Invoke(exercise, ActiveSideIndex);
         }
 
         public void BeginStartCountdown()
@@ -1286,6 +1706,7 @@ namespace RehabTrainer.AR_UI
             if (CurrentState != UIState.Workout)
                 return;
 
+            _isSideSwitchCountdown = false;
             _countdownRemaining = Mathf.Max(1, startCountdownSeconds);
             SetWorkoutPhase(WorkoutPhase.Countdown);
             UpdateCountdownVisual();
@@ -1296,6 +1717,7 @@ namespace RehabTrainer.AR_UI
             _countdownRemaining -= dt;
             if (_countdownRemaining <= 0f)
             {
+                _isSideSwitchCountdown = false;
                 BeginActiveSet();
                 return;
             }
@@ -1310,9 +1732,22 @@ namespace RehabTrainer.AR_UI
 
             if (countdownLabelText != null)
             {
-                countdownLabelText.text = _isCircuitMode
-                    ? $"Preparati — {GetExerciseDisplayName(CurrentExercise)} (Serie {_currentCircuitRound}/{_circuitRounds})"
-                    : $"Preparati — Serie {CurrentSet} / {TargetSets}";
+                if (_isSideSwitchCountdown && IsTwoSidedExercise(CurrentExercise))
+                {
+                    countdownLabelText.text = $"Cambio gamba! Riposizionati per la {GetSideDisplayName(ActiveSideIndex)}";
+                }
+                else if (IsTwoSidedExercise(CurrentExercise))
+                {
+                    countdownLabelText.text = _isCircuitMode
+                        ? $"Preparati — {GetExerciseDisplayName(CurrentExercise)} ({GetSideDisplayName(ActiveSideIndex)}) • Serie {_currentCircuitRound}/{_circuitRounds}"
+                        : $"Preparati — {GetSideDisplayName(ActiveSideIndex)} • Serie {CurrentSet} / {TargetSets}";
+                }
+                else
+                {
+                    countdownLabelText.text = _isCircuitMode
+                        ? $"Preparati — {GetExerciseDisplayName(CurrentExercise)} (Serie {_currentCircuitRound}/{_circuitRounds})"
+                        : $"Preparati — Serie {CurrentSet} / {TargetSets}";
+                }
             }
         }
 
@@ -1323,18 +1758,26 @@ namespace RehabTrainer.AR_UI
             if (_isCircuitMode && _currentCircuitExIndex < _circuitItems.Count)
             {
                 CircuitItem item = _circuitItems[_currentCircuitExIndex];
+                bool exerciseChanged = CurrentExercise != item.exercise;
                 CurrentExercise = item.exercise;
                 TargetRepsPerSet = item.reps;
-                if (exerciseTitleText != null)
-                    exerciseTitleText.text = GetExerciseDisplayName(CurrentExercise);
-                OnExerciseSelected?.Invoke(CurrentExercise);
+                if (exerciseChanged)
+                {
+                    ActiveSideIndex = 0;
+                    OnExerciseSelected?.Invoke(CurrentExercise);
+                }
             }
+
+            UpdateExerciseTitleLabel();
+            OnExerciseSideChanged?.Invoke(CurrentExercise, ActiveSideIndex);
 
             UpdateSetAndRepLabels();
             SetCorrectionBanner(false, string.Empty);
             SetWorkoutPhase(WorkoutPhase.Active);
 
-            bool isVeryFirst = _isCircuitMode ? (_currentCircuitRound == 1 && _currentCircuitExIndex == 0) : (CurrentSet == 1);
+            bool isVeryFirst = _isCircuitMode
+                ? (_currentCircuitRound == 1 && _currentCircuitExIndex == 0 && ActiveSideIndex == 0)
+                : (CurrentSet == 1 && ActiveSideIndex == 0);
             if (isVeryFirst)
                 OnWorkoutStarted?.Invoke(CurrentExercise);
 
@@ -1346,6 +1789,26 @@ namespace RehabTrainer.AR_UI
             _completedSetsReps += TargetRepsPerSet;
             _currentSetReps = 0;
             SetCorrectionBanner(false, string.Empty);
+
+            // Two-sided exercise (e.g. Affondi): after finishing first leg, give a 5-second timer to switch legs
+            if (IsTwoSidedExercise(CurrentExercise) && ActiveSideIndex == 0)
+            {
+                ActiveSideIndex = 1;
+                _isSideSwitchCountdown = true;
+                UpdateExerciseTitleLabel();
+                UpdateSetAndRepLabels();
+                OnRestStarted?.Invoke();
+                OnExerciseSideChanged?.Invoke(CurrentExercise, ActiveSideIndex);
+
+                _countdownRemaining = SideSwitchCountdownSeconds;
+                SetWorkoutPhase(WorkoutPhase.Countdown);
+                UpdateCountdownVisual();
+                return;
+            }
+
+            // Reset to first leg for the next set
+            ActiveSideIndex = 0;
+            _isSideSwitchCountdown = false;
 
             if (_isCircuitMode)
             {
@@ -1401,14 +1864,16 @@ namespace RehabTrainer.AR_UI
             }
 
             CurrentSet = _currentCircuitRound;
+            ActiveSideIndex = 0;
+            _isSideSwitchCountdown = false;
             if (_currentCircuitExIndex < _circuitItems.Count)
             {
                 CircuitItem nextItem = _circuitItems[_currentCircuitExIndex];
                 CurrentExercise = nextItem.exercise;
                 TargetRepsPerSet = nextItem.reps;
-                if (exerciseTitleText != null)
-                    exerciseTitleText.text = GetExerciseDisplayName(CurrentExercise);
+                UpdateExerciseTitleLabel();
                 OnExerciseSelected?.Invoke(CurrentExercise);
+                OnExerciseSideChanged?.Invoke(CurrentExercise, ActiveSideIndex);
             }
         }
 
@@ -1466,7 +1931,9 @@ namespace RehabTrainer.AR_UI
             else
                 CurrentSet++;
 
+            UpdateExerciseTitleLabel();
             UpdateSetAndRepLabels();
+            OnExerciseSideChanged?.Invoke(CurrentExercise, ActiveSideIndex);
             BeginStartCountdown();
         }
 
@@ -1577,9 +2044,18 @@ namespace RehabTrainer.AR_UI
         {
             if (readySummaryText != null)
             {
-                readySummaryText.text = _isCircuitMode
-                    ? $"Circuito: {_circuitRounds} serie × {_circuitItems.Count} esercizi  •  Riposo {_circuitRestBetweenExercises}s / {_circuitRestBetweenRounds}s"
-                    : $"{TargetSets} serie × {TargetRepsPerSet} reps  •  Riposo {RestDurationSeconds}s";
+                if (_isCircuitMode)
+                {
+                    readySummaryText.text = $"Circuito: {_circuitRounds} serie × {_circuitItems.Count} esercizi  •  Riposo {_circuitRestBetweenExercises}s / {_circuitRestBetweenRounds}s";
+                }
+                else if (IsTwoSidedExercise(CurrentExercise))
+                {
+                    readySummaryText.text = $"{TargetSets} serie × {TargetRepsPerSet} reps/gamba  •  Cambio 5s  •  Riposo {RestDurationSeconds}s";
+                }
+                else
+                {
+                    readySummaryText.text = $"{TargetSets} serie × {TargetRepsPerSet} reps  •  Riposo {RestDurationSeconds}s";
+                }
             }
 
             if (_readyHintText != null)
@@ -1759,13 +2235,28 @@ namespace RehabTrainer.AR_UI
             if (restOverlay != null) restOverlay.SetActive(phase == WorkoutPhase.Rest);
         }
 
+        private void UpdateExerciseTitleLabel()
+        {
+            if (exerciseTitleText == null)
+                return;
+
+            string baseName = GetExerciseDisplayName(CurrentExercise);
+            exerciseTitleText.text = IsTwoSidedExercise(CurrentExercise)
+                ? $"{baseName} ({(ActiveSideIndex == 1 ? "SX" : "DX")})"
+                : baseName;
+        }
+
         private void UpdateSetAndRepLabels()
         {
             if (setCounterText != null)
             {
+                string sideSuffix = IsTwoSidedExercise(CurrentExercise)
+                    ? (ActiveSideIndex == 1 ? " • SX" : " • DX")
+                    : string.Empty;
+
                 setCounterText.text = _isCircuitMode
-                    ? $"SERIE {_currentCircuitRound}/{_circuitRounds} • ES. {_currentCircuitExIndex + 1}/{_circuitItems.Count}"
-                    : $"SERIE {CurrentSet} / {TargetSets}";
+                    ? $"SERIE {_currentCircuitRound}/{_circuitRounds} • ES. {_currentCircuitExIndex + 1}/{_circuitItems.Count}{sideSuffix}"
+                    : $"SERIE {CurrentSet} / {TargetSets}{sideSuffix}";
             }
 
             if (repCountText != null)
@@ -2414,6 +2905,16 @@ namespace RehabTrainer.AR_UI
             return $"{mins:00}:{secs:00}";
         }
 
+        public static bool IsTwoSidedExercise(ExerciseType exercise)
+        {
+            return exercise == ExerciseType.Affondi;
+        }
+
+        public static string GetSideDisplayName(int sideIndex)
+        {
+            return sideIndex == 1 ? "Gamba Sinistra" : "Gamba Destra";
+        }
+
         public static string GetExerciseDisplayName(ExerciseType exercise)
         {
             switch (exercise)
@@ -2424,6 +2925,7 @@ namespace RehabTrainer.AR_UI
                 case ExerciseType.Situps:          return "Sit-ups";
                 case ExerciseType.KettlebellSwing: return "Kettlebell Swing";
                 case ExerciseType.Snatch:          return "Snatch";
+                case ExerciseType.Affondi:         return "Affondi";
                 default:                           return exercise.ToString();
             }
         }
@@ -2438,6 +2940,7 @@ namespace RehabTrainer.AR_UI
                 case ExerciseType.Situps:          return "Addominali";
                 case ExerciseType.KettlebellSwing: return "Glutei / Schiena";
                 case ExerciseType.Snatch:          return "Spalle / Full Body";
+                case ExerciseType.Affondi:         return "Gambe / Glutei";
                 default:                           return "Riabilitazione";
             }
         }

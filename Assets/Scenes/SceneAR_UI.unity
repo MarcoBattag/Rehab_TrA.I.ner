@@ -18245,8 +18245,14 @@ MonoBehaviour:
   ghostController: {fileID: 0}
   correctionArrow: {fileID: 0}
   skeletonVisualizer: {fileID: 0}
+  enableFullBodyAvatarTracking: 1
+  enableDigitalTwinGhostSync: 1
+  phaseScrubSmoothRate: 10
+  baseGhostSpeed: 0.65
   disableARMockFeedbackProvider: 1
+  syncTestVideoWithWorkout: 1
   showFullscreenWebcamBackground: 1
+  fitFullBodyWithoutCropping: 1
   showBenchmarkReadout: 1
 --- !u!114 &612222777
 MonoBehaviour:
@@ -18265,8 +18271,13 @@ MonoBehaviour:
   mockPoseProvider: {fileID: 0}
   ghostAnimator: {fileID: 0}
   ghostMaterial: {fileID: 0}
+  usePhaseMatchedEvaluation: 1
+  enableBilateralSymmetryCheck: 1
+  symmetryToleranceDeg: 18
+  symmetryMinVisibility: 0.75
   jitterWindowFrames: 30
   minLandmarkVisibility: 0.5
+  errorAlertMinVisibility: 0.65
   drawDebugGizmos: 1
   logRepEvents: 1
   currentFeedback:
@@ -18284,6 +18295,7 @@ MonoBehaviour:
   currentFsmState: 0
   primaryJointAngleDeg: 0
   lastRepAverageMatch: 100
+  userPhase01: 0
 --- !u!114 &612222778
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -18972,6 +18984,8 @@ MonoBehaviour:
   pulseFrequency: 4.5
   positionSmoothSpeed: 14
   rotationSmoothSpeed: 14
+  maxMatchPercentToShowArrow: 72
+  minErrorDurationSeconds: 0.25
   uiManager: {fileID: 487397976}
   mockProvider: {fileID: 487397974}
 --- !u!114 &628417559
@@ -18991,9 +19005,13 @@ MonoBehaviour:
   boneWidth: 0.014
   minVisibility: 0.5
   showFaceLandmarks: 0
-  jointColor: {r: 0.2, g: 0.88, b: 0.96, a: 1}
+  goodJointColor: {r: 0.16, g: 0.86, b: 0.48, a: 1}
+  warnJointColor: {r: 0.98, g: 0.8, b: 0.16, a: 1}
   errorJointColor: {r: 0.95, g: 0.24, b: 0.26, a: 1}
   boneColor: {r: 0.9, g: 0.98, b: 1, a: 0.9}
+  greenColorThreshold: 80
+  yellowColorThreshold: 55
+  colorSmoothSpeed: 10
   uiManager: {fileID: 487397976}
   mockProvider: {fileID: 487397974}
   onlyVisibleDuringWorkout: 1
@@ -49829,6 +49847,14 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: 7583023780335195972, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: sourceMode
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7583023780335195972, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
+      propertyPath: testVideoClip
+      value: 
+      objectReference: {fileID: 32900000, guid: 6935232e5fe11a14bbb29283d0dd01b1, type: 3}
     - target: {fileID: 7583023780335195972, guid: f070c175d74bf594aa347be0efea48ad, type: 3}
       propertyPath: preferFrontCamera
       value: 1

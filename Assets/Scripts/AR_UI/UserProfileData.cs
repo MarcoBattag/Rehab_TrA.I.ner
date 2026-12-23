@@ -79,6 +79,8 @@ namespace RehabTrainer.AR_UI
                     return HasArea(BodyArea.Back) || HasArea(BodyArea.Glutes) || HasArea(BodyArea.Legs);
                 case ExerciseType.Snatch:
                     return HasArea(BodyArea.Shoulders) || HasArea(BodyArea.Back) || HasArea(BodyArea.Arms) || HasArea(BodyArea.Legs);
+                case ExerciseType.Affondi:
+                    return HasArea(BodyArea.Legs) || HasArea(BodyArea.Glutes);
                 default:
                     return false;
             }

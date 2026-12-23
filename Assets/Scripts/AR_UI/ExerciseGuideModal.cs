@@ -49,7 +49,7 @@ namespace RehabTrainer.AR_UI
         [SerializeField] private float previewCameraHeight = 1.15f;
         [SerializeField] private float previewLookAtHeight = 0.95f;
         [SerializeField] private float orbitSensitivity = 0.35f;
-        [SerializeField] private Color previewBackgroundColor = new Color(0.08f, 0.16f, 0.22f, 1f);
+        [SerializeField] private Color previewBackgroundColor = new Color(0.84f, 0.92f, 0.94f, 1f);
 
         [Header("Tabs & Scrollable Content")]
         [SerializeField] private Button[] tabButtons;
@@ -390,6 +390,10 @@ namespace RehabTrainer.AR_UI
             camGo.hideFlags = HideFlags.HideAndDontSave;
             _livePreviewCamera = camGo.AddComponent<Camera>();
             _livePreviewCamera.clearFlags = CameraClearFlags.SolidColor;
+            if (previewBackgroundColor.r < 0.25f && previewBackgroundColor.g < 0.30f && previewBackgroundColor.b < 0.35f)
+            {
+                previewBackgroundColor = new Color(0.84f, 0.92f, 0.94f, 1f);
+            }
             _livePreviewCamera.backgroundColor = previewBackgroundColor;
             _livePreviewCamera.fieldOfView = 42f;
             _livePreviewCamera.nearClipPlane = 0.1f;
@@ -613,6 +617,32 @@ namespace RehabTrainer.AR_UI
                             tabTitle = "Consigli",
                             bodyText = "• Inizia con carichi leggeri o a corpo libero per perfezionare la traiettoria verticale.\n\n" +
                                        "• Mantieni il core contratto per proteggere la colonna in chiusura."
+                        }
+                    };
+
+                case ExerciseType.Affondi:
+                    return new[]
+                    {
+                        new GuideTabData
+                        {
+                            tabTitle = "Esecuzione",
+                            bodyText = "1. Parti in piedi con il busto eretto e i piedi alla larghezza delle anche.\n\n" +
+                                       "2. Fai un passo avanti e piega entrambe le ginocchia fino a circa 90°, tenendo il ginocchio anteriore allineato alla caviglia.\n\n" +
+                                       "3. Spingi sul tallone del piede anteriore per tornare in posizione di partenza.\n\n" +
+                                       "4. Al termine delle ripetizioni con la gamba destra, sfrutta i 5 secondi di cambio per riposizionarti e ripetere con la sinistra."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Errori Comuni",
+                            bodyText = "• Ginocchio anteriore che cede verso l'interno o supera eccessivamente la punta del piede.\n\n" +
+                                       "• Busto inclinato troppo in avanti durante la discesa.\n\n" +
+                                       "• Passo troppo corto o instabilità del bacino."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Consigli",
+                            bodyText = "• Mantieni lo sguardo avanti e l'addome leggermente contratto per l'equilibrio.\n\n" +
+                                       "• Scendi in modo fluido e controllato senza far sbattere il ginocchio posteriore a terra."
                         }
                     };
 

@@ -57,8 +57,8 @@ namespace RehabTrainer.Math
         private const float DepthErrorWeight = 0.50f; // Down-weights noisy monocular Z depth vs X/Y screen plane
         private static readonly int ExerciseIndexParamHash = Animator.StringToHash("ExerciseIndex");
 
-        private readonly Dictionary<ExerciseType, ReferenceExerciseMotion> _cache =
-            new Dictionary<ExerciseType, ReferenceExerciseMotion>();
+        private readonly Dictionary<(ExerciseType, int), ReferenceExerciseMotion> _cache =
+            new Dictionary<(ExerciseType, int), ReferenceExerciseMotion>();
 
         // Reusable scratch buffers for zero-allocation runtime comparison (upright & horizontal canonical bases)
         private readonly Vector3[] _userNormalizedScratch = new Vector3[PoseFrame.LandmarkCount];
@@ -71,18 +71,20 @@ namespace RehabTrainer.Math
             _cache.Clear();
         }
 
-        public bool HasMotion(ExerciseType exercise)
+        public bool HasMotion(ExerciseType exercise, int sideIndex = 0)
         {
-            return _cache.TryGetValue(exercise, out ReferenceExerciseMotion motion) && motion != null && motion.IsValid;
+            return _cache.TryGetValue((exercise, sideIndex), out ReferenceExerciseMotion motion) && motion != null && motion.IsValid;
         }
 
         public bool TryGetOrBakeMotion(
             ExerciseType exercise,
             Animator sourceAnimator,
             ExerciseRuntimeSettings settings,
-            out ReferenceExerciseMotion motion)
+            out ReferenceExerciseMotion motion,
+            int sideIndex = 0)
         {
-            if (_cache.TryGetValue(exercise, out motion) && motion != null && motion.IsValid)
+            var key = (exercise, sideIndex);
+            if (_cache.TryGetValue(key, out motion) && motion != null && motion.IsValid)
             {
                 return true;
             }
@@ -93,10 +95,10 @@ namespace RehabTrainer.Math
                 return false;
             }
 
-            motion = BakeFromAnimator(sourceAnimator, exercise, settings);
+            motion = BakeFromAnimator(sourceAnimator, exercise, settings, sideIndex);
             if (motion != null && motion.IsValid)
             {
-                _cache[exercise] = motion;
+                _cache[key] = motion;
                 return true;
             }
 
@@ -113,7 +115,8 @@ namespace RehabTrainer.Math
             in PoseFrame userFrame,
             float minVisibility,
             out ReferencePoseSample bestSample,
-            out int bestSampleIndex)
+            out int bestSampleIndex,
+            bool allowMirrorMatch = false)
         {
             bestSample = default;
             bestSampleIndex = -1;
@@ -202,7 +205,13 @@ namespace RehabTrainer.Math
                 if (!hasCanonical)
                     continue;
 
-                float poseDist = ComputeQuickNormalizedDistance(samples[i], userNorm, userValid);
+                float poseDist = ComputeQuickNormalizedDistance(samples[i], userNorm, userValid, mirrored: false);
+                if (allowMirrorMatch)
+                {
+                    float mirroredDist = ComputeQuickNormalizedDistance(samples[i], userNorm, userValid, mirrored: true);
+                    if (mirroredDist < poseDist)
+                        poseDist = mirroredDist;
+                }
                 float totalCost = (angleDiff * 0.008f) + poseDist;
                 if (totalCost < bestCost)
                 {
@@ -229,11 +238,38 @@ namespace RehabTrainer.Math
             out PoseLandmark worstJoint,
             out Vector3 worstWorldCorrectionDir,
             out float worstJointDeviationMm,
-            float alertMinVisibility = 0.65f)
+            float alertMinVisibility = 0.65f,
+            bool allowMirrorMatch = false)
+        {
+            return ComputePhaseDeviationMm(
+                in userFrame,
+                in refSample,
+                trackedJoints,
+                minVisibility,
+                out worstJoint,
+                out worstWorldCorrectionDir,
+                out worstJointDeviationMm,
+                out _,
+                alertMinVisibility,
+                allowMirrorMatch);
+        }
+
+        public float ComputePhaseDeviationMm(
+            in PoseFrame userFrame,
+            in ReferencePoseSample refSample,
+            PoseLandmark[] trackedJoints,
+            float minVisibility,
+            out PoseLandmark worstJoint,
+            out Vector3 worstWorldCorrectionDir,
+            out float worstJointDeviationMm,
+            out bool matchedMirrored,
+            float alertMinVisibility = 0.65f,
+            bool allowMirrorMatch = false)
         {
             worstJoint = PoseLandmark.LeftKnee;
             worstWorldCorrectionDir = Vector3.zero;
             worstJointDeviationMm = 0f;
+            matchedMirrored = false;
 
             if (!TryBuildNormalizedBodySpace(
                     in userFrame,
@@ -252,25 +288,126 @@ namespace RehabTrainer.Math
             if (trackedJoints == null || trackedJoints.Length == 0)
                 trackedJoints = PoseMathUtils.DefaultTrackedJoints;
 
+            float reqAlertVis = Mathf.Max(minVisibility, alertMinVisibility);
+
+            float normalMean = EvaluateDeviationPass(
+                in userFrame, in refSample, trackedJoints, bodyRight, bodyUp, bodyForward, reqAlertVis,
+                mirrored: false,
+                out PoseLandmark normalWorstJoint,
+                out Vector3 normalWorstDir,
+                out float normalWorstDev);
+
+            if (!allowMirrorMatch)
+            {
+                worstJoint = normalWorstJoint;
+                worstWorldCorrectionDir = normalWorstDir;
+                worstJointDeviationMm = normalWorstDev;
+                return normalMean;
+            }
+
+            float mirroredMean = EvaluateDeviationPass(
+                in userFrame, in refSample, trackedJoints, bodyRight, bodyUp, bodyForward, reqAlertVis,
+                mirrored: true,
+                out PoseLandmark mirrorWorstJoint,
+                out Vector3 mirrorWorstDir,
+                out float mirrorWorstDev);
+
+            if (mirroredMean < normalMean)
+            {
+                worstJoint = mirrorWorstJoint;
+                worstWorldCorrectionDir = mirrorWorstDir;
+                worstJointDeviationMm = mirrorWorstDev;
+                matchedMirrored = true;
+                return mirroredMean;
+            }
+
+            worstJoint = normalWorstJoint;
+            worstWorldCorrectionDir = normalWorstDir;
+            worstJointDeviationMm = normalWorstDev;
+            return normalMean;
+        }
+
+        private float EvaluateDeviationPass(
+            in PoseFrame userFrame,
+            in ReferencePoseSample refSample,
+            PoseLandmark[] trackedJoints,
+            Vector3 bodyRight,
+            Vector3 bodyUp,
+            Vector3 bodyForward,
+            float reqAlertVis,
+            bool mirrored,
+            out PoseLandmark worstJoint,
+            out Vector3 worstWorldCorrectionDir,
+            out float worstJointDeviationMm)
+        {
+            worstJoint = PoseLandmark.LeftKnee;
+            worstWorldCorrectionDir = Vector3.zero;
+            worstJointDeviationMm = 0f;
+
+            // Closed-form optimal horizontal yaw alignment around +Y (upright poses only):
+            // eliminates monocular Z yaw bias at 45° oblique and 90° side-profile camera angles
+            // while preserving all vertical heights, torso lean, and joint flexion angles.
+            float cosYaw = 1f;
+            float sinYaw = 0f;
+            if (!refSample.isHorizontalFrame)
+            {
+                float cosSum = 0f;
+                float sinSum = 0f;
+                for (int i = 0; i < trackedJoints.Length; i++)
+                {
+                    PoseLandmark joint = trackedJoints[i];
+                    int userIdx = (int)joint;
+                    int refIdx = mirrored ? (int)PoseMathUtils.GetMirroredLandmark(joint) : userIdx;
+
+                    if (!_userValidScratch[userIdx] || refSample.validMask == null || !refSample.validMask[refIdx])
+                        continue;
+
+                    float vis = userFrame.GetVisibility(joint);
+                    float w = vis * vis;
+                    Vector3 u = _userNormalizedScratch[userIdx];
+                    Vector3 r = refSample.normalizedRelPositions[refIdx];
+                    if (mirrored)
+                        r.x = -r.x;
+
+                    cosSum += w * (u.x * r.x + u.z * r.z);
+                    sinSum += w * (u.z * r.x - u.x * r.z);
+                }
+
+                float mag = Mathf.Sqrt(cosSum * cosSum + sinSum * sinSum);
+                if (mag > 1e-5f)
+                {
+                    cosYaw = cosSum / mag;
+                    sinYaw = sinSum / mag;
+                }
+            }
+
             float weightedSumMm = 0f;
             float totalWeight = 0f;
-            float reqAlertVis = Mathf.Max(minVisibility, alertMinVisibility);
 
             for (int i = 0; i < trackedJoints.Length; i++)
             {
                 PoseLandmark joint = trackedJoints[i];
-                int idx = (int)joint;
+                int userIdx = (int)joint;
+                int refIdx = mirrored ? (int)PoseMathUtils.GetMirroredLandmark(joint) : userIdx;
 
-                if (!_userValidScratch[idx] || refSample.validMask == null || !refSample.validMask[idx])
+                if (!_userValidScratch[userIdx] || refSample.validMask == null || !refSample.validMask[refIdx])
                     continue;
 
                 float userVis = userFrame.GetVisibility(joint);
-                Vector3 userLocal = _userNormalizedScratch[idx];
-                Vector3 refLocal = refSample.normalizedRelPositions[idx];
+                Vector3 rawUser = _userNormalizedScratch[userIdx];
+                Vector3 userLocal = new Vector3(
+                    rawUser.x * cosYaw + rawUser.z * sinYaw,
+                    rawUser.y,
+                    -rawUser.x * sinYaw + rawUser.z * cosYaw);
+
+                Vector3 refLocal = refSample.normalizedRelPositions[refIdx];
+                if (mirrored)
+                    refLocal.x = -refLocal.x;
+
                 Vector3 deltaLocal = refLocal - userLocal;
 
-                // Down-weight monocular depth noise (local Z) so phone camera depth jitter does not penalize good form
-                Vector3 weightedDelta = new Vector3(deltaLocal.x, deltaLocal.y, deltaLocal.z * DepthErrorWeight);
+                // Down-weight horizontal depth noise slightly so oblique/profile monocular depth jitter does not penalize good form
+                Vector3 weightedDelta = new Vector3(deltaLocal.x * 0.85f, deltaLocal.y, deltaLocal.z * DepthErrorWeight);
                 float distMm = weightedDelta.magnitude * 1000f;
 
                 float w = userVis * userVis;
@@ -282,10 +419,12 @@ namespace RehabTrainer.Math
                     worstJointDeviationMm = distMm;
                     worstJoint = joint;
 
-                    // Transform corrective direction back into user world space (pointing toward the adjustment direction)
-                    Vector3 worldDelta = (bodyRight * -deltaLocal.x)
+                    // Rotate correction delta back into user body frame, then world space
+                    float unrotX = deltaLocal.x * cosYaw - deltaLocal.z * sinYaw;
+                    float unrotZ = deltaLocal.x * sinYaw + deltaLocal.z * cosYaw;
+                    Vector3 worldDelta = (bodyRight * -unrotX)
                                        + (bodyUp * -deltaLocal.y)
-                                       + (bodyForward * (-deltaLocal.z * DepthErrorWeight));
+                                       + (bodyForward * (-unrotZ * DepthErrorWeight));
                     worstWorldCorrectionDir = worldDelta.sqrMagnitude > 1e-8f ? worldDelta.normalized : Vector3.zero;
                 }
             }
@@ -333,12 +472,13 @@ namespace RehabTrainer.Math
         private static ReferenceExerciseMotion BakeFromAnimator(
             Animator animator,
             ExerciseType exercise,
-            ExerciseRuntimeSettings settings)
+            ExerciseRuntimeSettings settings,
+            int sideIndex = 0)
         {
             if (animator == null || !animator.isHuman || animator.runtimeAnimatorController == null)
                 return null;
 
-            string stateName = GetAnimatorStateName(exercise);
+            string stateName = GetAnimatorStateName(exercise, sideIndex);
             int stateHash = Animator.StringToHash(stateName);
 
             // Temporarily ensure the Animator hierarchy is active so Mecanim evaluates bone transforms synchronously,
@@ -375,7 +515,7 @@ namespace RehabTrainer.Math
 
                 if (HasIntParameter(animator, ExerciseIndexParamHash))
                 {
-                    animator.SetInteger(ExerciseIndexParamHash, (int)exercise);
+                    animator.SetInteger(ExerciseIndexParamHash, GetAnimatorExerciseIndex(exercise, sideIndex));
                 }
 
                 // Pre-warm Mecanim into target state once so AnyState transitions settle before sampling normalized times
@@ -393,14 +533,47 @@ namespace RehabTrainer.Math
                     if (!AnimatorPoseExtractor.Extract(animator, ref rawFrame))
                         continue;
 
-                    if (!PoseMathUtils.TryCalculateBilateralPrimaryAngle(
+                    float primaryDeg;
+                    bool gotPrimary;
+                    if (exercise == ExerciseType.Affondi)
+                    {
+                        bool hasL = PoseMathUtils.TryCalculateJointAngle(in rawFrame, PoseLandmark.LeftHip, PoseLandmark.LeftKnee, PoseLandmark.LeftAnkle, out float lDeg, 0.4f);
+                        bool hasR = PoseMathUtils.TryCalculateJointAngle(in rawFrame, PoseLandmark.RightHip, PoseLandmark.RightKnee, PoseLandmark.RightAnkle, out float rDeg, 0.4f);
+                        if (hasL && hasR)
+                        {
+                            primaryDeg = Mathf.Min(lDeg, rDeg);
+                            gotPrimary = true;
+                        }
+                        else if (hasL)
+                        {
+                            primaryDeg = lDeg;
+                            gotPrimary = true;
+                        }
+                        else if (hasR)
+                        {
+                            primaryDeg = rDeg;
+                            gotPrimary = true;
+                        }
+                        else
+                        {
+                            gotPrimary = PoseMathUtils.TryCalculateBilateralPrimaryAngle(
+                                in rawFrame, settings.PrimaryJointA, settings.PrimaryJointB, settings.PrimaryJointC,
+                                out primaryDeg, 0.4f, settings.IsBilateral);
+                        }
+                    }
+                    else
+                    {
+                        gotPrimary = PoseMathUtils.TryCalculateBilateralPrimaryAngle(
                             in rawFrame,
                             settings.PrimaryJointA,
                             settings.PrimaryJointB,
                             settings.PrimaryJointC,
-                            out float primaryDeg,
+                            out primaryDeg,
                             0.4f,
-                            settings.IsBilateral))
+                            settings.IsBilateral);
+                    }
+
+                    if (!gotPrimary)
                     {
                         continue;
                     }
@@ -580,19 +753,64 @@ namespace RehabTrainer.Math
         private static float ComputeQuickNormalizedDistance(
             in ReferencePoseSample sample,
             Vector3[] userNorm,
-            bool[] userValid)
+            bool[] userValid,
+            bool mirrored = false)
         {
             PoseLandmark[] joints = PoseMathUtils.DefaultTrackedJoints;
+            float cosYaw = 1f;
+            float sinYaw = 0f;
+
+            if (!sample.isHorizontalFrame)
+            {
+                float cosSum = 0f;
+                float sinSum = 0f;
+                for (int i = 0; i < joints.Length; i++)
+                {
+                    PoseLandmark joint = joints[i];
+                    int userIdx = (int)joint;
+                    int refIdx = mirrored ? (int)PoseMathUtils.GetMirroredLandmark(joint) : userIdx;
+                    if (!userValid[userIdx] || !sample.validMask[refIdx])
+                        continue;
+
+                    Vector3 u = userNorm[userIdx];
+                    Vector3 r = sample.normalizedRelPositions[refIdx];
+                    if (mirrored)
+                        r.x = -r.x;
+
+                    cosSum += (u.x * r.x + u.z * r.z);
+                    sinSum += (u.z * r.x - u.x * r.z);
+                }
+
+                float mag = Mathf.Sqrt(cosSum * cosSum + sinSum * sinSum);
+                if (mag > 1e-5f)
+                {
+                    cosYaw = cosSum / mag;
+                    sinYaw = sinSum / mag;
+                }
+            }
+
             float sum = 0f;
             int count = 0;
 
             for (int i = 0; i < joints.Length; i++)
             {
-                int idx = (int)joints[i];
-                if (!userValid[idx] || !sample.validMask[idx])
+                PoseLandmark joint = joints[i];
+                int userIdx = (int)joint;
+                int refIdx = mirrored ? (int)PoseMathUtils.GetMirroredLandmark(joint) : userIdx;
+                if (!userValid[userIdx] || !sample.validMask[refIdx])
                     continue;
 
-                Vector3 d = sample.normalizedRelPositions[idx] - userNorm[idx];
+                Vector3 rawU = userNorm[userIdx];
+                Vector3 uRot = new Vector3(
+                    rawU.x * cosYaw + rawU.z * sinYaw,
+                    rawU.y,
+                    -rawU.x * sinYaw + rawU.z * cosYaw);
+
+                Vector3 refPos = sample.normalizedRelPositions[refIdx];
+                if (mirrored)
+                    refPos.x = -refPos.x;
+
+                Vector3 d = refPos - uRot;
                 d.z *= DepthErrorWeight;
                 sum += d.magnitude;
                 count++;
@@ -601,7 +819,15 @@ namespace RehabTrainer.Math
             return count > 0 ? sum / count : 1f;
         }
 
-        private static string GetAnimatorStateName(ExerciseType exercise)
+        private static int GetAnimatorExerciseIndex(ExerciseType exercise, int sideIndex = 0)
+        {
+            if (exercise == ExerciseType.Affondi && sideIndex == 1)
+                return 7;
+
+            return (int)exercise;
+        }
+
+        private static string GetAnimatorStateName(ExerciseType exercise, int sideIndex = 0)
         {
             switch (exercise)
             {
@@ -611,6 +837,7 @@ namespace RehabTrainer.Math
                 case ExerciseType.Situps:          return "Situps";
                 case ExerciseType.KettlebellSwing: return "KettlebellSwing";
                 case ExerciseType.Snatch:          return "Snatch";
+                case ExerciseType.Affondi:         return sideIndex == 1 ? "AffondiSinistra" : "AffondiDestra";
                 default:                           return "Squat";
             }
         }
