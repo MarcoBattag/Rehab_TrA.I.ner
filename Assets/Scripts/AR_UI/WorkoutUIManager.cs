@@ -406,12 +406,17 @@ namespace RehabTrainer.AR_UI
         private GameObject _exitConfirmModal;
         private Button _exitCancelButton;
         private Button _exitConfirmButton;
+        private float _lastBackHandledTime = -10f;
+#if ENABLE_INPUT_SYSTEM
+        private InputAction _backInputAction;
+#endif
 
         public bool IsLandscapeWorkout => _isLandscapeWorkout;
 
         private void Awake()
         {
             Application.targetFrameRate = 60;
+            SafeAreaFitter.ApplyModernSystemBars();
             Screen.orientation = ScreenOrientation.Portrait;
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             _targetBarColor = greenColor;
@@ -426,13 +431,32 @@ namespace RehabTrainer.AR_UI
             LoadSavedCircuits();
             EnsureAffondiUIButtons();
             EnsureExtraSummaryAndExitUI();
+            ApplySafeAreaToAllPanels();
+            SetupAndroidBackInputAction();
             BindControls();
+        }
+
+        private void OnEnable()
+        {
+#if ENABLE_INPUT_SYSTEM
+            _backInputAction?.Enable();
+#endif
+        }
+
+        private void OnDisable()
+        {
+#if ENABLE_INPUT_SYSTEM
+            _backInputAction?.Disable();
+#endif
         }
 
         private void OnApplicationFocus(bool hasFocus)
         {
             if (hasFocus)
+            {
+                SafeAreaFitter.ApplyModernSystemBars();
                 Screen.sleepTimeout = SleepTimeout.NeverSleep;
+            }
         }
 
         private void OnApplicationPause(bool pauseStatus)
@@ -552,6 +576,28 @@ namespace RehabTrainer.AR_UI
             }
         }
 
+        private void SetupAndroidBackInputAction()
+        {
+#if ENABLE_INPUT_SYSTEM
+            if (_backInputAction != null)
+                return;
+
+            _backInputAction = new InputAction("AndroidBack", InputActionType.Button);
+            _backInputAction.AddBinding("<Keyboard>/escape");
+            _backInputAction.AddBinding("*/{Back}");
+            _backInputAction.AddBinding("*/{Cancel}");
+            _backInputAction.performed += OnBackInputPerformed;
+            _backInputAction.Enable();
+#endif
+        }
+
+#if ENABLE_INPUT_SYSTEM
+        private void OnBackInputPerformed(InputAction.CallbackContext _)
+        {
+            TryHandleBackButtonPressed();
+        }
+#endif
+
         private static bool WasBackButtonPressedThisFrame()
         {
 #if ENABLE_INPUT_SYSTEM
@@ -565,6 +611,16 @@ namespace RehabTrainer.AR_UI
             return false;
         }
 
+        private void TryHandleBackButtonPressed()
+        {
+            // Debounce so InputAction.performed + Update() polling never double-fire on the same press
+            if (Time.unscaledTime - _lastBackHandledTime < 0.2f)
+                return;
+
+            _lastBackHandledTime = Time.unscaledTime;
+            HandleBackButtonPressed();
+        }
+
         private void HandleBackButtonPressed()
         {
             if (_exitConfirmModal != null && _exitConfirmModal.activeSelf)
@@ -573,12 +629,29 @@ namespace RehabTrainer.AR_UI
                 return;
             }
 
-            if (onboardingManager != null && onboardingManager.gameObject.activeInHierarchy)
+            if (saveCircuitModal != null && saveCircuitModal.activeSelf)
+            {
+                CloseSaveCircuitModal();
                 return;
+            }
+
+            if (guideModal != null && guideModal.IsOpen)
+            {
+                guideModal.Close();
+                return;
+            }
+
+            if (onboardingManager != null && onboardingManager.gameObject.activeInHierarchy)
+            {
+                if (!onboardingManager.TryGoBack())
+                    ShowExitConfirmModal();
+                return;
+            }
 
             switch (CurrentState)
             {
                 case UIState.Home:
+                case UIState.Workout:
                     ShowExitConfirmModal();
                     break;
                 case UIState.ExerciseSelect:
@@ -596,11 +669,25 @@ namespace RehabTrainer.AR_UI
                 case UIState.CircuitConfig:
                     ReturnToCircuitComposition();
                     break;
-                case UIState.Workout:
-                    if (guideModal != null && guideModal.IsOpen)
-                        guideModal.Close();
-                    break;
             }
+        }
+
+        private void ApplySafeAreaToAllPanels()
+        {
+            SafeAreaFitter.WrapPanelChildren(homePanel);
+            SafeAreaFitter.WrapPanelChildren(exerciseSelectPanel);
+            SafeAreaFitter.WrapPanelChildren(exerciseSetupPanel);
+            SafeAreaFitter.WrapPanelChildren(circuitStepPanel);
+            SafeAreaFitter.WrapPanelChildren(circuitConfigPanel);
+            SafeAreaFitter.WrapPanelChildren(savedCircuitsPanel);
+            SafeAreaFitter.WrapPanelChildren(profilePanel);
+            SafeAreaFitter.WrapPanelChildren(resultsPanel);
+            SafeAreaFitter.WrapPanelChildren(settingsPanel);
+            SafeAreaFitter.WrapPanelChildren(workoutPanel);
+            SafeAreaFitter.WrapPanelChildren(summaryPanel);
+            if (onboardingManager != null)
+                SafeAreaFitter.WrapPanelChildren(onboardingManager.gameObject);
+            EnsureOrientationButtonClickable();
         }
 
         private void ShowExitConfirmModal()
@@ -844,7 +931,7 @@ namespace RehabTrainer.AR_UI
         {
             if (WasBackButtonPressedThisFrame())
             {
-                HandleBackButtonPressed();
+                TryHandleBackButtonPressed();
             }
 
             bool shouldUseLandscapeLayout = (CurrentState == UIState.Workout) && (_isLandscapeWorkout || Screen.width > Screen.height);
@@ -875,6 +962,15 @@ namespace RehabTrainer.AR_UI
 
         private void OnDestroy()
         {
+#if ENABLE_INPUT_SYSTEM
+            if (_backInputAction != null)
+            {
+                _backInputAction.performed -= OnBackInputPerformed;
+                _backInputAction.Disable();
+                _backInputAction.Dispose();
+                _backInputAction = null;
+            }
+#endif
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
             UnbindControls();
         }
@@ -2134,8 +2230,9 @@ namespace RehabTrainer.AR_UI
                 return;
 
             // Keep Orientation button above Ready / Countdown / Rest overlays, and below the '?' Guide Modal
+            Transform container = rotateAvatarButton.transform.parent;
             Transform guideRoot = guideModal != null ? guideModal.transform : null;
-            if (guideRoot != null && guideRoot.parent == workoutPanel.transform)
+            if (guideRoot != null && guideRoot.parent == container)
             {
                 int guideIdx = guideRoot.GetSiblingIndex();
                 rotateAvatarButton.transform.SetSiblingIndex(Mathf.Max(0, guideIdx - 1));

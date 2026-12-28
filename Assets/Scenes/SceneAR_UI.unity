@@ -18252,7 +18252,7 @@ MonoBehaviour:
   disableARMockFeedbackProvider: 1
   syncTestVideoWithWorkout: 1
   showFullscreenWebcamBackground: 1
-  fitFullBodyWithoutCropping: 1
+  fitFullBodyWithoutCropping: 0
   showBenchmarkReadout: 1
 --- !u!114 &612222777
 MonoBehaviour:

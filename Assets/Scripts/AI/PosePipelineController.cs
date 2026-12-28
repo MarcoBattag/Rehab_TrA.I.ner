@@ -135,6 +135,7 @@ namespace RehabTrainer.AI
 
         public bool PreferGpu => preferGpu;
         public bool ActiveBackendIsGpu => _estimator != null && _estimator.UsedGpu;
+        public bool IsEstimatorInitialized => _estimator != null && _estimator.IsInitialized;
 
         private void Awake()
         {
