@@ -263,6 +263,20 @@ namespace RehabTrainer.AR_UI
                 ShowStep(_currentStep - 1);
         }
 
+        /// <summary>
+        /// Steps back inside onboarding if not on the first step.
+        /// Returns true if a step back was performed, false if already on Step 0.
+        /// </summary>
+        public bool TryGoBack()
+        {
+            if (_currentStep > 0)
+            {
+                ShowStep(_currentStep - 1);
+                return true;
+            }
+            return false;
+        }
+
         #endregion
 
         #region Step 1: Gender

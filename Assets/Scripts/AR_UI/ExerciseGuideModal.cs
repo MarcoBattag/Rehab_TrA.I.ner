@@ -49,7 +49,7 @@ namespace RehabTrainer.AR_UI
         [SerializeField] private float previewCameraHeight = 1.15f;
         [SerializeField] private float previewLookAtHeight = 0.95f;
         [SerializeField] private float orbitSensitivity = 0.35f;
-        [SerializeField] private Color previewBackgroundColor = new Color(0.08f, 0.16f, 0.22f, 1f);
+        [SerializeField] private Color previewBackgroundColor = new Color(0.84f, 0.92f, 0.94f, 1f);
 
         [Header("Tabs & Scrollable Content")]
         [SerializeField] private Button[] tabButtons;
@@ -390,6 +390,10 @@ namespace RehabTrainer.AR_UI
             camGo.hideFlags = HideFlags.HideAndDontSave;
             _livePreviewCamera = camGo.AddComponent<Camera>();
             _livePreviewCamera.clearFlags = CameraClearFlags.SolidColor;
+            if (previewBackgroundColor.r < 0.25f && previewBackgroundColor.g < 0.30f && previewBackgroundColor.b < 0.35f)
+            {
+                previewBackgroundColor = new Color(0.84f, 0.92f, 0.94f, 1f);
+            }
             _livePreviewCamera.backgroundColor = previewBackgroundColor;
             _livePreviewCamera.fieldOfView = 42f;
             _livePreviewCamera.nearClipPlane = 0.1f;
@@ -613,6 +617,110 @@ namespace RehabTrainer.AR_UI
                             tabTitle = "Consigli",
                             bodyText = "• Inizia con carichi leggeri o a corpo libero per perfezionare la traiettoria verticale.\n\n" +
                                        "• Mantieni il core contratto per proteggere la colonna in chiusura."
+                        }
+                    };
+
+                case ExerciseType.Affondi:
+                    return new[]
+                    {
+                        new GuideTabData
+                        {
+                            tabTitle = "Esecuzione",
+                            bodyText = "1. Parti in piedi con il busto eretto e i piedi alla larghezza delle anche.\n\n" +
+                                       "2. Fai un passo avanti e piega entrambe le ginocchia fino a circa 90°, tenendo il ginocchio anteriore allineato alla caviglia.\n\n" +
+                                       "3. Spingi sul tallone del piede anteriore per tornare in posizione di partenza.\n\n" +
+                                       "4. Al termine delle ripetizioni con la gamba destra, sfrutta i 5 secondi di cambio per riposizionarti e ripetere con la sinistra."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Errori Comuni",
+                            bodyText = "• Ginocchio anteriore che cede verso l'interno o supera eccessivamente la punta del piede.\n\n" +
+                                       "• Busto inclinato troppo in avanti durante la discesa.\n\n" +
+                                       "• Passo troppo corto o instabilità del bacino."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Consigli",
+                            bodyText = "• Mantieni lo sguardo avanti e l'addome leggermente contratto per l'equilibrio.\n\n" +
+                                       "• Scendi in modo fluido e controllato senza far sbattere il ginocchio posteriore a terra."
+                        }
+                    };
+
+                case ExerciseType.ChildPose:
+                    return new[]
+                    {
+                        new GuideTabData
+                        {
+                            tabTitle = "Esecuzione",
+                            bodyText = "1. Mettiti in ginocchio di profilo rispetto alla fotocamera con gli alluci vicini e le ginocchia leggermente divaricate.\n\n" +
+                                       "2. Porta lentamente i glutei indietro verso i talloni.\n\n" +
+                                       "3. Allunga le braccia in avanti sul tappetino abbassando petto e fronte verso terra.\n\n" +
+                                       "4. Mantieni la posizione respirando profondamente per tutti i secondi previsti."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Errori Comuni",
+                            bodyText = "• Sollevare troppo il bacino lontano dai talloni.\n\n" +
+                                       "• Tenere spalle e collo rigidi o contratti.\n\n" +
+                                       "• Trattenere il respiro durante l'allungamento."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Consigli",
+                            bodyText = "• Usa l'orientamento Orizzontale con il corpo di profilo per un tracciamento ottimale.\n\n" +
+                                       "• Rilassa la zona lombare ad ogni espirazione."
+                        }
+                    };
+
+                case ExerciseType.GluteBridge:
+                    return new[]
+                    {
+                        new GuideTabData
+                        {
+                            tabTitle = "Esecuzione",
+                            bodyText = "1. Sdraiati supino di profilo rispetto alla fotocamera con le ginocchia piegate a circa 90° e i piedi ben appoggiati a terra.\n\n" +
+                                       "2. Appoggia le braccia distese lungo i fianchi con i palmi rivolti verso il basso.\n\n" +
+                                       "3. Contrai glutei e addome sollevando il bacino fino a formare una linea retta tra spalle, anche e ginocchia.\n\n" +
+                                       "4. Mantieni il busto fermo e teso per i secondi indicati."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Errori Comuni",
+                            bodyText = "• Lasciare cadere il bacino verso il basso durante la tenuta.\n\n" +
+                                       "• Iperestendere eccessivamente la zona lombare invece di contrarre i glutei.\n\n" +
+                                       "• Sollevare i talloni da terra o aprire le ginocchia verso l'esterno."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Consigli",
+                            bodyText = "• Spingi bene attraverso i talloni per attivare al massimo i glutei.\n\n" +
+                                       "• Posiziona il telefono in Orizzontale di lato per inquadrare tutto il profilo."
+                        }
+                    };
+
+                case ExerciseType.KneesToChest:
+                    return new[]
+                    {
+                        new GuideTabData
+                        {
+                            tabTitle = "Esecuzione",
+                            bodyText = "1. Sdraiati supino di profilo rispetto alla fotocamera con la schiena completamente rilassata a terra.\n\n" +
+                                       "2. Porta entrambe le ginocchia verso il petto in modo lento e controllato.\n\n" +
+                                       "3. Avvolgi le braccia intorno alle ginocchia o alle tibie esercitando una lieve trazione.\n\n" +
+                                       "4. Mantieni la posizione respirando con calma per i secondi previsti."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Errori Comuni",
+                            bodyText = "• Sollevare la testa e le spalle da terra creando tensione sul collo.\n\n" +
+                                       "• Tirare con troppa forza causando fastidio alle ginocchia o alle anche.\n\n" +
+                                       "• Non mantenere la schiena ben aderente al tappetino."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Consigli",
+                            bodyText = "• Mantieni testa e spalle rilassate sul tappetino per tutto il tempo.\n\n" +
+                                       "• Ottimo esercizio di decompressione lombare: respira profondamente con il diaframma."
                         }
                     };
 

@@ -71,15 +71,22 @@ namespace RehabTrainer.AR_UI
         [SerializeField, Range(0f, 1f)] private float minVisibility = 0.5f;
         [SerializeField] private bool showFaceLandmarks = false;
 
-        [Header("Colors")]
-        [SerializeField] private Color jointColor = new Color(0.20f, 0.88f, 0.96f, 1f);
-        [SerializeField] private Color errorJointColor = new Color(0.95f, 0.24f, 0.26f, 1f);
+        [Header("Colors (Dynamic Green -> Yellow -> Red)")]
+        [SerializeField] private Color goodJointColor = new Color(0.16f, 0.86f, 0.48f, 1f);
+        [SerializeField] private Color warnJointColor = new Color(0.98f, 0.80f, 0.16f, 1f);
+        [SerializeField] private Color errorJointColor = new Color(0.96f, 0.22f, 0.24f, 1f);
         [SerializeField] private Color boneColor = new Color(0.90f, 0.98f, 1.00f, 0.90f);
+        [SerializeField, Range(0f, 100f)] private float greenColorThreshold = 80f;
+        [SerializeField, Range(0f, 100f)] private float yellowColorThreshold = 55f;
+        [SerializeField, Min(1f)] private float colorSmoothSpeed = 10f;
 
         [Header("Optional Integrations (UI & Mock)")]
         [SerializeField] private WorkoutUIManager uiManager;
         [SerializeField] private MockFeedbackProvider mockProvider;
         [SerializeField] private bool onlyVisibleDuringWorkout = true;
+
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
 
         private GameObject _visualRoot;
         private Transform[] _jointTransforms;
@@ -93,14 +100,28 @@ namespace RehabTrainer.AR_UI
 
         private bool _hasError;
         private PoseLandmark _errorJoint;
+        private Color _currentJointColor;
+        private Color _targetJointColor;
         private bool _visible = true;
         private bool _suppressedByGuide;
         private bool _inWorkout;
 
         private void Awake()
         {
+            _currentJointColor = goodJointColor;
+            _targetJointColor = goodJointColor;
             BuildMaterials();
             BuildSkeletonGeometry();
+        }
+
+        private void Update()
+        {
+            if (_jointMaterial == null)
+                return;
+
+            float t = 1f - Mathf.Exp(-colorSmoothSpeed * Time.deltaTime);
+            _currentJointColor = Color.Lerp(_currentJointColor, _targetJointColor, t);
+            SetMaterialColor(_jointMaterial, _currentJointColor);
         }
 
         private void OnEnable()
@@ -212,12 +233,41 @@ namespace RehabTrainer.AR_UI
         }
 
         /// <summary>
-        /// Highlights the primary faulty joint when ExerciseFeedback.hasError is true.
+        /// Dynamically updates skeleton joint colors (Green -> Yellow -> Red) from matchPercent
+        /// and highlights the primary faulty joint in bright red when ExerciseFeedback.hasError is true.
         /// </summary>
         public void ApplyFeedback(ExerciseFeedback feedback)
         {
             _hasError = feedback.hasError;
             _errorJoint = feedback.errorJoint;
+            _targetJointColor = EvaluateDynamicJointColor(feedback.matchPercent);
+        }
+
+        private Color EvaluateDynamicJointColor(float matchPercent)
+        {
+            float m = Mathf.Clamp(matchPercent, 0f, 100f);
+            float high = Mathf.Max(yellowColorThreshold + 1f, greenColorThreshold);
+            float low = Mathf.Clamp(yellowColorThreshold, 1f, high - 1f);
+
+            if (m >= high)
+                return goodJointColor;
+
+            if (m >= low)
+            {
+                float t = (m - low) / (high - low);
+                return Color.Lerp(warnJointColor, goodJointColor, t);
+            }
+
+            float redT = Mathf.Clamp01(m / low);
+            return Color.Lerp(errorJointColor, warnJointColor, redT);
+        }
+
+        private static void SetMaterialColor(Material mat, Color col)
+        {
+            if (mat == null) return;
+            if (mat.HasProperty(BaseColorId)) mat.SetColor(BaseColorId, col);
+            if (mat.HasProperty(ColorId)) mat.SetColor(ColorId, col);
+            mat.color = col;
         }
 
         public void SetVisible(bool visible)
@@ -249,9 +299,12 @@ namespace RehabTrainer.AR_UI
             if (urpUnlit == null)
                 urpUnlit = Shader.Find("Sprites/Default");
 
-            _jointMaterial = new Material(urpUnlit) { color = jointColor };
-            _errorJointMaterial = new Material(urpUnlit) { color = errorJointColor };
-            _boneMaterial = new Material(urpUnlit) { color = boneColor };
+            _jointMaterial = new Material(urpUnlit);
+            SetMaterialColor(_jointMaterial, goodJointColor);
+            _errorJointMaterial = new Material(urpUnlit);
+            SetMaterialColor(_errorJointMaterial, errorJointColor);
+            _boneMaterial = new Material(urpUnlit);
+            SetMaterialColor(_boneMaterial, boneColor);
         }
 
         private void BuildSkeletonGeometry()

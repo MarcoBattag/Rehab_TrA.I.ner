@@ -35,8 +35,10 @@ namespace RehabTrainer.Math
         [SerializeField] private CorrectionArrowController correctionArrow;
         [SerializeField] private SkeletonVisualizer skeletonVisualizer;
 
-        [Header("Ghost Digital Twin Sync (0.0 <-> 0.5)")]
-        [Tooltip("Synchronizes the visible Ghost Avatar smoothly to the user's real-time exercise depth (0.0 = Start, 0.5 = Peak).")]
+        [Header("Ghost Full-Body Mirror / Digital Twin Sync")]
+        [Tooltip("Drives the green Ghost Avatar's arms, legs, torso, position, and scale directly from the user's live camera keypoints.")]
+        [SerializeField] private bool enableFullBodyAvatarTracking = true;
+        [Tooltip("Fallback: synchronizes the visible Ghost Avatar smoothly to the user's real-time exercise depth (0.0 = Start, 0.5 = Peak) when Full-Body Tracking is OFF.")]
         [SerializeField] private bool enableDigitalTwinGhostSync = true;
         [SerializeField, Range(1f, 20f)] private float phaseScrubSmoothRate = 10f;
         [Tooltip("Default Animator speed used when Digital Twin Sync is OFF or for isometric exercises.")]
@@ -49,8 +51,8 @@ namespace RehabTrainer.Math
         [SerializeField] private bool syncTestVideoWithWorkout = true;
         [Tooltip("Renders the PC webcam fullscreen behind the 3D Ghost Avatar (simulating ARCameraBackground in Editor/Simulator).")]
         [SerializeField] private bool showFullscreenWebcamBackground = true;
-        [Tooltip("Keep full body (head to feet) visible without vertical cropping on wider screens/tablets.")]
-        [SerializeField] private bool fitFullBodyWithoutCropping = true;
+        [Tooltip("Keep full body (head to feet) visible with letterbox bars instead of filling 100% of the screen.")]
+        [SerializeField] private bool fitFullBodyWithoutCropping = false;
         [Tooltip("Shows a small unobtrusive AI latency/FPS readout during active workouts.")]
         [SerializeField] private bool showBenchmarkReadout = true;
 
@@ -104,6 +106,11 @@ namespace RehabTrainer.Math
             hasStarted = true;
             ResolveReferences();
 
+            if (uiManager != null)
+            {
+                evaluator?.SetMinValidMatchPercent(uiManager.GreenThresholdSetting);
+            }
+
             if (!TryActivateLiveAIMode())
             {
                 ActivateMockFallbackMode();
@@ -132,6 +139,8 @@ namespace RehabTrainer.Math
             {
                 uiManager.OnExerciseSelected -= HandleExerciseSelected;
                 uiManager.OnExerciseSelected += HandleExerciseSelected;
+                uiManager.OnExerciseSideChanged -= HandleExerciseSideChanged;
+                uiManager.OnExerciseSideChanged += HandleExerciseSideChanged;
                 uiManager.OnWorkoutStarted -= HandleExerciseSelected;
                 uiManager.OnWorkoutStarted += HandleExerciseSelected;
                 uiManager.OnSetStarted -= HandleSetStarted;
@@ -142,6 +151,10 @@ namespace RehabTrainer.Math
                 uiManager.OnWorkoutEnded += HandlePauseOrStop;
                 uiManager.OnUseFrontCameraSettingChanged -= HandleUseFrontCameraChanged;
                 uiManager.OnUseFrontCameraSettingChanged += HandleUseFrontCameraChanged;
+                uiManager.OnGreenThresholdSettingChanged -= HandleGreenThresholdChanged;
+                uiManager.OnGreenThresholdSettingChanged += HandleGreenThresholdChanged;
+
+                evaluator?.SetMinValidMatchPercent(uiManager.GreenThresholdSetting);
             }
         }
 
@@ -165,11 +178,13 @@ namespace RehabTrainer.Math
             if (uiManager != null)
             {
                 uiManager.OnExerciseSelected -= HandleExerciseSelected;
+                uiManager.OnExerciseSideChanged -= HandleExerciseSideChanged;
                 uiManager.OnWorkoutStarted -= HandleExerciseSelected;
                 uiManager.OnSetStarted -= HandleSetStarted;
                 uiManager.OnRestStarted -= HandlePauseOrStop;
                 uiManager.OnWorkoutEnded -= HandlePauseOrStop;
                 uiManager.OnUseFrontCameraSettingChanged -= HandleUseFrontCameraChanged;
+                uiManager.OnGreenThresholdSettingChanged -= HandleGreenThresholdChanged;
             }
         }
 
@@ -209,7 +224,8 @@ namespace RehabTrainer.Math
                 }
                 if (!wasGuideModalOpen && ghostController != null)
                 {
-                    // Restore normal playback speed so the 3D Guide Modal preview animates smoothly
+                    // Release live body mirroring and restore normal playback speed for the '?' 3D Guide Modal
+                    ghostController.ReleaseLiveUserPose();
                     ghostController.ResumeAnimation();
                 }
             }
@@ -223,7 +239,10 @@ namespace RehabTrainer.Math
             UpdateSkeletonFixedAnchorPosition();
             UpdateTestVideoSync();
             UpdateFullscreenWebcamBackground();
-            UpdateDigitalTwinGhostSync();
+            if (!enableFullBodyAvatarTracking)
+            {
+                UpdateDigitalTwinGhostSync();
+            }
         }
 
         private void ResolveReferences()
@@ -349,6 +368,11 @@ namespace RehabTrainer.Math
             }
         }
 
+        private void HandleGreenThresholdChanged(float newThresholdPercent)
+        {
+            evaluator?.SetMinValidMatchPercent(newThresholdPercent);
+        }
+
         /// <summary>
         /// Public entry point for feeding poses manually if needed.
         /// </summary>
@@ -365,6 +389,10 @@ namespace RehabTrainer.Math
             attachedCamera = Camera.main != null ? Camera.main : FindFirstObjectByType<Camera>();
             if (attachedCamera == null)
                 return;
+
+            // Never show the default Unity skybox behind the live camera feed
+            attachedCamera.clearFlags = CameraClearFlags.SolidColor;
+            attachedCamera.backgroundColor = Color.black;
 
             if (webcamBgQuadObj == null)
             {
@@ -645,19 +673,48 @@ namespace RehabTrainer.Math
 
             SyncGhostAnimatorIfChanged();
 
-            // Project visual 3D skeleton directly onto the user's real body in the camera video
+            // Project visual 3D pose directly onto the user's real body in the camera video
+            PoseFrame visualPose = BuildCameraAlignedVisualPose(in userPose);
+
             if (skeletonVisualizer != null)
             {
-                PoseFrame visualPose = BuildCameraAlignedVisualPose(in userPose);
                 skeletonVisualizer.UpdatePose(visualPose);
             }
 
-            // Evaluate reps and posture feedback on pure 3D metric landmarks ONLY while the set is actively running
+            if (enableFullBodyAvatarTracking && ghostController != null && !(uiManager != null && uiManager.IsGuideModalOpen))
+            {
+                ghostController.ApplyLiveUserPose(in visualPose);
+            }
+
+            // Evaluate reps and posture feedback on 3D metric landmarks (+ camera-aligned 2D/visual pose for frontal foreshortening)
             bool workoutActive = uiManager == null || uiManager.IsWorkoutActive;
             if (workoutActive && evaluator != null)
             {
-                evaluator.EvaluatePose(userPose);
+                PoseFrame projPose = hasValidVisualOverlay ? visualPose : BuildNormalized2DPoseFallback(in userPose);
+                evaluator.EvaluatePose(userPose, projPose);
             }
+        }
+
+        private PoseFrame BuildNormalized2DPoseFallback(in PoseFrame metricPose)
+        {
+            if (aiPipeline == null || aiPipeline.SquareImageLandmarks2D == null || aiPipeline.SquareImageLandmarks2D.Length < PoseFrame.LandmarkCount)
+                return default;
+
+            Vector2[] sq2D = aiPipeline.SquareImageLandmarks2D;
+            for (int i = 0; i < PoseFrame.LandmarkCount; i++)
+            {
+                visualWorldLandmarks[i] = new Vector3(sq2D[i].x, 1f - sq2D[i].y, 0f);
+            }
+
+            return new PoseFrame
+            {
+                isDetected = metricPose.isDetected,
+                landmarks = visualWorldLandmarks,
+                visibility = metricPose.visibility,
+                timestamp = metricPose.timestamp,
+                inferenceTimeMs = metricPose.inferenceTimeMs,
+                usedGpu = metricPose.usedGpu
+            };
         }
 
         private void HandleFeedbackUpdated(ExerciseFeedback feedback)
@@ -667,9 +724,19 @@ namespace RehabTrainer.Math
                 uiManager.UpdateFeedback(feedback);
             }
 
+            ExerciseFeedback visualFeedback = feedback;
+            if (hasValidVisualOverlay && feedback.hasError)
+            {
+                visualFeedback.errorWorldPos = visualWorldLandmarks[(int)feedback.errorJoint];
+                if (attachedCamera != null)
+                {
+                    visualFeedback.correctionDir = attachedCamera.transform.TransformDirection(feedback.correctionDir);
+                }
+            }
+
             if (ghostController != null)
             {
-                ghostController.ApplyFeedback(feedback);
+                ghostController.ApplyFeedback(enableFullBodyAvatarTracking ? visualFeedback : feedback);
             }
 
             if (skeletonVisualizer != null)
@@ -683,33 +750,31 @@ namespace RehabTrainer.Math
                 {
                     correctionArrow.HideArrow();
                 }
-                else if (hasValidVisualOverlay && feedback.hasError)
-                {
-                    ExerciseFeedback visualFeedback = feedback;
-                    visualFeedback.errorWorldPos = visualWorldLandmarks[(int)feedback.errorJoint];
-                    if (attachedCamera != null)
-                    {
-                        visualFeedback.correctionDir = attachedCamera.transform.TransformDirection(feedback.correctionDir);
-                    }
-                    correctionArrow.ApplyFeedback(visualFeedback);
-                }
                 else
                 {
-                    correctionArrow.ApplyFeedback(feedback);
+                    correctionArrow.ApplyFeedback(visualFeedback);
                 }
             }
         }
 
         private void HandleExerciseSelected(ExerciseType exercise)
         {
-            evaluator?.SetExercise(exercise);
+            int sideIndex = uiManager != null ? uiManager.ActiveSideIndex : 0;
+            evaluator?.SetExercise(exercise, sideIndex);
             float startTime = evaluator != null ? evaluator.GhostStartNormalizedTime : 0f;
-            ForceGhostToExerciseState(exercise, startTime);
+            ForceGhostToExerciseState(exercise, startTime, sideIndex);
 
             if (usingLiveAI && aiPipeline != null && aiPipeline.CameraProvider != null)
             {
                 aiPipeline.CameraProvider.EnsureRunning();
             }
+        }
+
+        private void HandleExerciseSideChanged(ExerciseType exercise, int sideIndex)
+        {
+            evaluator?.SetExercise(exercise, sideIndex);
+            float startTime = evaluator != null ? evaluator.GhostStartNormalizedTime : 0f;
+            ForceGhostToExerciseState(exercise, startTime, sideIndex);
         }
 
         private void HandleSetStarted(int setIndex, int totalSets)
@@ -720,7 +785,7 @@ namespace RehabTrainer.Math
 
             if (evaluator != null)
             {
-                ForceGhostToExerciseState(evaluator.ActiveExercise, evaluator.GhostStartNormalizedTime);
+                ForceGhostToExerciseState(evaluator.ActiveExercise, evaluator.GhostStartNormalizedTime, evaluator.ActiveSideIndex);
             }
             if (!enableDigitalTwinGhostSync)
             {
@@ -814,23 +879,23 @@ namespace RehabTrainer.Math
                 smoothedCyclePhase = Mathf.Lerp(smoothedCyclePhase, targetNormalizedTime, scrubT);
             }
 
-            int targetStateHash = ResolveExerciseStateHash(ghostAnim, evaluator.ActiveExercise);
+            int targetStateHash = ResolveExerciseStateHash(ghostAnim, evaluator.ActiveExercise, evaluator.ActiveSideIndex);
             ghostAnim.speed = 0f;
             ghostAnim.Play(targetStateHash, 0, smoothedCyclePhase);
         }
 
-        private void ForceGhostToExerciseState(ExerciseType exercise, float normalizedTime)
+        private void ForceGhostToExerciseState(ExerciseType exercise, float normalizedTime, int sideIndex = 0)
         {
             if (ghostController == null || ghostController.ActiveAnimator == null)
                 return;
 
             Animator anim = ghostController.ActiveAnimator;
-            int hash = ResolveExerciseStateHash(anim, exercise);
+            int hash = ResolveExerciseStateHash(anim, exercise, sideIndex);
             anim.Play(hash, 0, normalizedTime);
             anim.Update(0f);
         }
 
-        private static int ResolveExerciseStateHash(Animator anim, ExerciseType exercise)
+        private static int ResolveExerciseStateHash(Animator anim, ExerciseType exercise, int sideIndex = 0)
         {
             string stateName = exercise switch
             {
@@ -840,6 +905,10 @@ namespace RehabTrainer.Math
                 ExerciseType.Situps => "Situps",
                 ExerciseType.KettlebellSwing => "KettlebellSwing",
                 ExerciseType.Snatch => "Snatch",
+                ExerciseType.Affondi => sideIndex == 1 ? "AffondiSinistra" : "AffondiDestra",
+                ExerciseType.ChildPose => "ChildPose",
+                ExerciseType.GluteBridge => "GluteBridge",
+                ExerciseType.KneesToChest => "KneesToChest",
                 _ => "Squat"
             };
 
@@ -871,6 +940,10 @@ namespace RehabTrainer.Math
             }
             benchmarkLabelStyle.fontSize = Mathf.RoundToInt(12f * uiScale);
 
+            string fsmInfo = evaluator != null
+                ? $" | {evaluator.PrimaryJointAngleDeg:F0}° [{evaluator.CurrentFsmState}]"
+                : string.Empty;
+
             string text;
             if (usingLiveAI && aiPipeline != null)
             {
@@ -879,15 +952,15 @@ namespace RehabTrainer.Math
                 string camStatus = (cam != null && !cam.IsReady)
                     ? $" | CAM: {cam.ActiveCameraName}"
                     : string.Empty;
-                text = $" AI ({backend}): {aiPipeline.SmoothedInferenceMs:F1}ms | {aiPipeline.SmoothedFps:F0}FPS{camStatus}";
+                text = $" AI ({backend}): {aiPipeline.SmoothedInferenceMs:F1}ms | {aiPipeline.SmoothedFps:F0}FPS{fsmInfo}{camStatus}";
             }
             else
             {
-                text = $" MODE: MOCK (aiPipeline={(aiPipeline == null ? "NULL" : "OFF")})";
+                text = $" MODE: MOCK (aiPipeline={(aiPipeline == null ? "NULL" : "OFF")}){fsmInfo}";
             }
 
             float margin = 10f * uiScale;
-            float boxW = Mathf.Min(Screen.width - margin * 2f, 220f * uiScale);
+            float boxW = Mathf.Min(Screen.width - margin * 2f, 320f * uiScale);
             float boxH = 24f * uiScale;
             Rect rect = new Rect(margin, Screen.height * 0.215f, boxW, boxH);
             GUI.Box(rect, text, benchmarkLabelStyle);

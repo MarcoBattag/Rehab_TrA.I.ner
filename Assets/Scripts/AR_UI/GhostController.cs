@@ -41,6 +41,7 @@ namespace RehabTrainer.AR_UI
 
         public Animator ActiveAnimator { get; private set; }
         public ExerciseType CurrentExercise { get; private set; } = ExerciseType.AirSquat;
+        public int CurrentSideIndex { get; private set; } = 0;
         public AvatarGender CurrentGender { get; private set; } = AvatarGender.Male;
         public bool IsPlaying => _isPlaying;
 
@@ -49,12 +50,13 @@ namespace RehabTrainer.AR_UI
         private float _currentErrorWeight;
         private float _targetErrorWeight;
         private Vector3 _targetErrorPos;
-        private bool _userVisibilitySetting = false;
+        private bool _userVisibilitySetting = true;
         private bool _isInWorkoutScreen;
         private bool _isPlaying;
         private bool _isGuidePreviewActive;
         private Quaternion _targetRotation;
         private bool _isRotating;
+        private FullBodyAvatarDriver _fullBodyDriver;
 
         private void Awake()
         {
@@ -62,6 +64,9 @@ namespace RehabTrainer.AR_UI
             _targetRotation = transform.rotation;
             maleAvatarRoot = ResolveSceneInstance(maleAvatarRoot);
             femaleAvatarRoot = ResolveSceneInstance(femaleAvatarRoot);
+
+            _fullBodyDriver = GetComponent<FullBodyAvatarDriver>() ?? gameObject.AddComponent<FullBodyAvatarDriver>();
+            CaptureAvatarRestPoses();
 
             InitializeRuntimeMaterial();
 
@@ -80,6 +85,7 @@ namespace RehabTrainer.AR_UI
             if (uiManager != null)
             {
                 uiManager.OnExerciseSelected += HandleExerciseSelected;
+                uiManager.OnExerciseSideChanged += HandleExerciseSideChanged;
                 uiManager.OnSetStarted += HandleSetStarted;
                 uiManager.OnRestStarted += HandleRestStarted;
                 uiManager.OnWorkoutEnded += HandleWorkoutEnded;
@@ -100,6 +106,7 @@ namespace RehabTrainer.AR_UI
             if (uiManager != null)
             {
                 uiManager.OnExerciseSelected -= HandleExerciseSelected;
+                uiManager.OnExerciseSideChanged -= HandleExerciseSideChanged;
                 uiManager.OnSetStarted -= HandleSetStarted;
                 uiManager.OnRestStarted -= HandleRestStarted;
                 uiManager.OnWorkoutEnded -= HandleWorkoutEnded;
@@ -191,8 +198,29 @@ namespace RehabTrainer.AR_UI
         /// </summary>
         public void SetExercise(ExerciseType exercise)
         {
+            SetExerciseSide(exercise, 0);
+        }
+
+        /// <summary>
+        /// Switches the active exercise animation and side (e.g. Affondi: 0 = Destra, 1 = Sinistra).
+        /// </summary>
+        public void SetExerciseSide(ExerciseType exercise, int sideIndex)
+        {
             CurrentExercise = exercise;
-            SetExerciseByIndex((int)exercise);
+            CurrentSideIndex = sideIndex;
+            SetExerciseByIndex(GetAnimatorExerciseIndex(exercise, sideIndex));
+        }
+
+        public static int GetAnimatorExerciseIndex(ExerciseType exercise, int sideIndex = 0)
+        {
+            switch (exercise)
+            {
+                case ExerciseType.Affondi:      return sideIndex == 1 ? 7 : 6;
+                case ExerciseType.ChildPose:    return 8;
+                case ExerciseType.GluteBridge:  return 9;
+                case ExerciseType.KneesToChest: return 10;
+                default:                        return (int)exercise;
+            }
         }
 
         /// <summary>
@@ -238,7 +266,7 @@ namespace RehabTrainer.AR_UI
         {
             CurrentGender = gender;
             ApplyActiveGenderAvatar();
-            SetExercise(CurrentExercise);
+            SetExerciseSide(CurrentExercise, CurrentSideIndex);
             SetPlaybackSpeed(_isPlaying ? defaultPlaybackSpeed : 0f);
         }
 
@@ -282,7 +310,50 @@ namespace RehabTrainer.AR_UI
         public void SetGuidePreviewActive(bool active)
         {
             _isGuidePreviewActive = active;
+            if (active)
+                _fullBodyDriver?.ReleaseControl();
             RefreshVisibility();
+        }
+
+        /// <summary>
+        /// Mirrors the user's real-time camera-aligned 3D PoseFrame directly onto the green Ghost Avatar
+        /// (full-body tracking mode). Ignored while the '?' 3D Guide Modal is open.
+        /// </summary>
+        public void ApplyLiveUserPose(in PoseFrame visualPose)
+        {
+            if (_isGuidePreviewActive || !ShouldShowAvatar() || ActiveAnimator == null)
+                return;
+
+            _fullBodyDriver?.SetLivePose(ActiveAnimator, in visualPose);
+        }
+
+        /// <summary>
+        /// Releases live full-body mirroring and restores normal Animator playback (e.g. for '?' guide or menus).
+        /// </summary>
+        public void ReleaseLiveUserPose()
+        {
+            _fullBodyDriver?.ReleaseControl();
+        }
+
+        private void CaptureAvatarRestPoses()
+        {
+            if (_fullBodyDriver == null)
+                return;
+
+            if (maleAvatarRoot != null)
+            {
+                Animator mAnim = maleAvatarRoot.GetComponentInChildren<Animator>(includeInactive: true);
+                if (mAnim != null) _fullBodyDriver.CaptureRestPose(mAnim);
+            }
+            if (femaleAvatarRoot != null)
+            {
+                Animator fAnim = femaleAvatarRoot.GetComponentInChildren<Animator>(includeInactive: true);
+                if (fAnim != null) _fullBodyDriver.CaptureRestPose(fAnim);
+            }
+            if (fallbackAnimator != null)
+            {
+                _fullBodyDriver.CaptureRestPose(fallbackAnimator);
+            }
         }
 
         #endregion
@@ -394,7 +465,7 @@ namespace RehabTrainer.AR_UI
             bool newlyActivated = (showMale && !maleWasActive) || (showFemale && !femaleWasActive);
             if (newlyActivated && ActiveAnimator != null)
             {
-                SetExercise(CurrentExercise);
+                SetExerciseSide(CurrentExercise, CurrentSideIndex);
                 ActiveAnimator.speed = _isPlaying ? defaultPlaybackSpeed : 0f;
             }
         }
@@ -426,11 +497,16 @@ namespace RehabTrainer.AR_UI
             PauseAnimation();
         }
 
+        private void HandleExerciseSideChanged(ExerciseType exercise, int sideIndex)
+        {
+            SetExerciseSide(exercise, sideIndex);
+        }
+
         private void HandleSetStarted(int currentSet, int totalSets)
         {
             _isInWorkoutScreen = true;
             RefreshVisibility();
-            SetExercise(CurrentExercise);
+            SetExerciseSide(CurrentExercise, CurrentSideIndex);
             ResumeAnimation();
         }
 
@@ -443,6 +519,7 @@ namespace RehabTrainer.AR_UI
         private void HandleWorkoutEnded()
         {
             _isInWorkoutScreen = false;
+            _fullBodyDriver?.ReleaseControl();
             PauseAnimation();
             ClearErrorHighlight(immediate: true);
             RefreshVisibility();
