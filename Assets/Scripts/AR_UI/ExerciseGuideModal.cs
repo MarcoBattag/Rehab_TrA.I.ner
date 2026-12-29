@@ -646,6 +646,84 @@ namespace RehabTrainer.AR_UI
                         }
                     };
 
+                case ExerciseType.ChildPose:
+                    return new[]
+                    {
+                        new GuideTabData
+                        {
+                            tabTitle = "Esecuzione",
+                            bodyText = "1. Mettiti in ginocchio di profilo rispetto alla fotocamera con gli alluci vicini e le ginocchia leggermente divaricate.\n\n" +
+                                       "2. Porta lentamente i glutei indietro verso i talloni.\n\n" +
+                                       "3. Allunga le braccia in avanti sul tappetino abbassando petto e fronte verso terra.\n\n" +
+                                       "4. Mantieni la posizione respirando profondamente per tutti i secondi previsti."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Errori Comuni",
+                            bodyText = "• Sollevare troppo il bacino lontano dai talloni.\n\n" +
+                                       "• Tenere spalle e collo rigidi o contratti.\n\n" +
+                                       "• Trattenere il respiro durante l'allungamento."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Consigli",
+                            bodyText = "• Usa l'orientamento Orizzontale con il corpo di profilo per un tracciamento ottimale.\n\n" +
+                                       "• Rilassa la zona lombare ad ogni espirazione."
+                        }
+                    };
+
+                case ExerciseType.GluteBridge:
+                    return new[]
+                    {
+                        new GuideTabData
+                        {
+                            tabTitle = "Esecuzione",
+                            bodyText = "1. Sdraiati supino di profilo rispetto alla fotocamera con le ginocchia piegate a circa 90° e i piedi ben appoggiati a terra.\n\n" +
+                                       "2. Appoggia le braccia distese lungo i fianchi con i palmi rivolti verso il basso.\n\n" +
+                                       "3. Contrai glutei e addome sollevando il bacino fino a formare una linea retta tra spalle, anche e ginocchia.\n\n" +
+                                       "4. Mantieni il busto fermo e teso per i secondi indicati."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Errori Comuni",
+                            bodyText = "• Lasciare cadere il bacino verso il basso durante la tenuta.\n\n" +
+                                       "• Iperestendere eccessivamente la zona lombare invece di contrarre i glutei.\n\n" +
+                                       "• Sollevare i talloni da terra o aprire le ginocchia verso l'esterno."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Consigli",
+                            bodyText = "• Spingi bene attraverso i talloni per attivare al massimo i glutei.\n\n" +
+                                       "• Posiziona il telefono in Orizzontale di lato per inquadrare tutto il profilo."
+                        }
+                    };
+
+                case ExerciseType.KneesToChest:
+                    return new[]
+                    {
+                        new GuideTabData
+                        {
+                            tabTitle = "Esecuzione",
+                            bodyText = "1. Sdraiati supino di profilo rispetto alla fotocamera con la schiena completamente rilassata a terra.\n\n" +
+                                       "2. Porta entrambe le ginocchia verso il petto in modo lento e controllato.\n\n" +
+                                       "3. Avvolgi le braccia intorno alle ginocchia o alle tibie esercitando una lieve trazione.\n\n" +
+                                       "4. Mantieni la posizione respirando con calma per i secondi previsti."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Errori Comuni",
+                            bodyText = "• Sollevare la testa e le spalle da terra creando tensione sul collo.\n\n" +
+                                       "• Tirare con troppa forza causando fastidio alle ginocchia o alle anche.\n\n" +
+                                       "• Non mantenere la schiena ben aderente al tappetino."
+                        },
+                        new GuideTabData
+                        {
+                            tabTitle = "Consigli",
+                            bodyText = "• Mantieni testa e spalle rilassate sul tappetino per tutto il tempo.\n\n" +
+                                       "• Ottimo esercizio di decompressione lombare: respira profondamente con il diaframma."
+                        }
+                    };
+
                 default:
                     return new[]
                     {

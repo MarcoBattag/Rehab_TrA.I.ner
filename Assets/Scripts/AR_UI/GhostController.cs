@@ -213,10 +213,14 @@ namespace RehabTrainer.AR_UI
 
         public static int GetAnimatorExerciseIndex(ExerciseType exercise, int sideIndex = 0)
         {
-            if (exercise == ExerciseType.Affondi && sideIndex == 1)
-                return 7;
-
-            return (int)exercise;
+            switch (exercise)
+            {
+                case ExerciseType.Affondi:      return sideIndex == 1 ? 7 : 6;
+                case ExerciseType.ChildPose:    return 8;
+                case ExerciseType.GluteBridge:  return 9;
+                case ExerciseType.KneesToChest: return 10;
+                default:                        return (int)exercise;
+            }
         }
 
         /// <summary>

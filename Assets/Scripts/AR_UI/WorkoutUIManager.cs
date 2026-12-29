@@ -471,35 +471,53 @@ namespace RehabTrainer.AR_UI
         }
 
         /// <summary>
-        /// Ensures Affondi is available in the single-exercise list, circuit chips, and results dropdown
-        /// even if the scene has not been rebuilt with BuildTestUI yet.
+        /// Ensures newly added exercises (Affondi, ChildPose, GluteBridge, KneesToChest) are available
+        /// in the single-exercise list, circuit chips, and results dropdown even if the scene has not been rebuilt with BuildTestUI yet.
         /// </summary>
         private void EnsureAffondiUIButtons()
         {
+            ExerciseType[] dynamicExercises =
+            {
+                ExerciseType.Affondi,
+                ExerciseType.ChildPose,
+                ExerciseType.GluteBridge,
+                ExerciseType.KneesToChest
+            };
+
+            for (int e = 0; e < dynamicExercises.Length; e++)
+            {
+                EnsureSingleExerciseUIBindings(dynamicExercises[e]);
+            }
+        }
+
+        private void EnsureSingleExerciseUIBindings(ExerciseType targetExercise)
+        {
+            string displayName = GetExerciseDisplayName(targetExercise);
+
             if (exerciseButtons != null && exerciseButtons.Length > 0)
             {
-                bool hasAffondi = false;
+                bool exists = false;
                 for (int i = 0; i < exerciseButtons.Length; i++)
                 {
-                    if (exerciseButtons[i].exercise == ExerciseType.Affondi)
+                    if (exerciseButtons[i].exercise == targetExercise)
                     {
-                        hasAffondi = true;
+                        exists = true;
                         break;
                     }
                 }
 
-                if (!hasAffondi)
+                if (!exists)
                 {
                     ExerciseButtonBinding template = exerciseButtons[exerciseButtons.Length - 1];
                     if (template.button != null)
                     {
                         GameObject cloneGo = Instantiate(template.button.gameObject, template.button.transform.parent);
-                        cloneGo.name = "Btn_Affondi";
+                        cloneGo.name = $"Btn_{targetExercise}";
                         Button cloneBtn = cloneGo.GetComponent<Button>();
                         Image cloneBg = cloneGo.GetComponent<Image>();
                         TMP_Text cloneLabel = cloneGo.GetComponentInChildren<TMP_Text>(true);
                         if (cloneLabel != null)
-                            cloneLabel.text = GetExerciseDisplayName(ExerciseType.Affondi);
+                            cloneLabel.text = displayName;
 
                         Transform starTr = cloneGo.transform.Find("RecommendedStar");
                         GameObject cloneStar = starTr != null ? starTr.gameObject : null;
@@ -509,7 +527,7 @@ namespace RehabTrainer.AR_UI
                         Array.Resize(ref exerciseButtons, exerciseButtons.Length + 1);
                         exerciseButtons[exerciseButtons.Length - 1] = new ExerciseButtonBinding
                         {
-                            exercise = ExerciseType.Affondi,
+                            exercise = targetExercise,
                             button = cloneBtn,
                             background = cloneBg,
                             recommendedStarIcon = cloneStar
@@ -520,33 +538,33 @@ namespace RehabTrainer.AR_UI
 
             if (circuitExerciseChips != null && circuitExerciseChips.Length > 0)
             {
-                bool hasAffondiChip = false;
+                bool hasChip = false;
                 for (int i = 0; i < circuitExerciseChips.Length; i++)
                 {
-                    if (circuitExerciseChips[i].exercise == ExerciseType.Affondi)
+                    if (circuitExerciseChips[i].exercise == targetExercise)
                     {
-                        hasAffondiChip = true;
+                        hasChip = true;
                         break;
                     }
                 }
 
-                if (!hasAffondiChip)
+                if (!hasChip)
                 {
                     CircuitExerciseChipBinding template = circuitExerciseChips[circuitExerciseChips.Length - 1];
                     if (template.button != null)
                     {
                         GameObject cloneGo = Instantiate(template.button.gameObject, template.button.transform.parent);
-                        cloneGo.name = "Chip_Affondi";
+                        cloneGo.name = $"Chip_{targetExercise}";
                         Button cloneBtn = cloneGo.GetComponent<Button>();
                         Image cloneBg = cloneGo.GetComponent<Image>();
                         TMP_Text cloneLabel = cloneGo.GetComponentInChildren<TMP_Text>(true);
                         if (cloneLabel != null)
-                            cloneLabel.text = GetExerciseDisplayName(ExerciseType.Affondi);
+                            cloneLabel.text = displayName;
 
                         Array.Resize(ref circuitExerciseChips, circuitExerciseChips.Length + 1);
                         circuitExerciseChips[circuitExerciseChips.Length - 1] = new CircuitExerciseChipBinding
                         {
-                            exercise = ExerciseType.Affondi,
+                            exercise = targetExercise,
                             button = cloneBtn,
                             background = cloneBg,
                             label = cloneLabel
@@ -557,11 +575,10 @@ namespace RehabTrainer.AR_UI
 
             if (resultsExerciseDropdown != null && resultsExerciseDropdown.options != null)
             {
-                string affondiName = GetExerciseDisplayName(ExerciseType.Affondi);
                 bool hasOption = false;
                 for (int i = 0; i < resultsExerciseDropdown.options.Count; i++)
                 {
-                    if (string.Equals(resultsExerciseDropdown.options[i].text, affondiName, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(resultsExerciseDropdown.options[i].text, displayName, StringComparison.OrdinalIgnoreCase))
                     {
                         hasOption = true;
                         break;
@@ -571,7 +588,7 @@ namespace RehabTrainer.AR_UI
                 if (!hasOption)
                 {
                     int insertIdx = Mathf.Max(0, resultsExerciseDropdown.options.Count - 1);
-                    resultsExerciseDropdown.options.Insert(insertIdx, new TMP_Dropdown.OptionData(affondiName));
+                    resultsExerciseDropdown.options.Insert(insertIdx, new TMP_Dropdown.OptionData(displayName));
                 }
             }
         }
@@ -1251,6 +1268,12 @@ namespace RehabTrainer.AR_UI
             _isCircuitMode = false;
             CurrentExercise = exercise;
 
+            // Sensible defaults: 30s for isometric holds, 10 reps for dynamic exercises
+            if (IsHoldExercise(exercise) && TargetRepsPerSet < 15)
+                TargetRepsPerSet = 30;
+            else if (!IsHoldExercise(exercise) && TargetRepsPerSet > 20)
+                TargetRepsPerSet = 10;
+
             if (setupExerciseTitleText != null)
                 setupExerciseTitleText.text = GetExerciseDisplayName(exercise);
 
@@ -1381,7 +1404,15 @@ namespace RehabTrainer.AR_UI
 
         private void AdjustReps(int delta)
         {
-            TargetRepsPerSet = Mathf.Clamp(TargetRepsPerSet + delta, 1, 50);
+            if (IsHoldExercise(CurrentExercise))
+            {
+                int stepDelta = delta * 5;
+                TargetRepsPerSet = Mathf.Clamp(TargetRepsPerSet + stepDelta, 5, 180);
+            }
+            else
+            {
+                TargetRepsPerSet = Mathf.Clamp(TargetRepsPerSet + delta, 1, 50);
+            }
             RefreshSetupLabels();
         }
 
@@ -1399,7 +1430,30 @@ namespace RehabTrainer.AR_UI
 
         private void RefreshSetupLabels()
         {
-            if (setupRepsValueText != null) setupRepsValueText.text = TargetRepsPerSet.ToString();
+            bool isHold = IsHoldExercise(CurrentExercise);
+            if (setupRepsValueText != null)
+            {
+                setupRepsValueText.text = isHold ? $"{TargetRepsPerSet}s" : TargetRepsPerSet.ToString();
+
+                // Update row title ("Secondi per serie" vs "Ripetizioni per serie") if present in parent row
+                Transform rowParent = setupRepsValueText.transform.parent;
+                if (rowParent != null)
+                {
+                    TMP_Text[] rowTexts = rowParent.GetComponentsInChildren<TMP_Text>(true);
+                    for (int i = 0; i < rowTexts.Length; i++)
+                    {
+                        if (rowTexts[i] == setupRepsValueText)
+                            continue;
+                        string t = rowTexts[i].text ?? string.Empty;
+                        if (t.IndexOf("Ripetizioni", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            t.IndexOf("Secondi", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            rowTexts[i].text = isHold ? "Secondi per serie" : "Ripetizioni per serie";
+                            break;
+                        }
+                    }
+                }
+            }
             if (setupSetsValueText != null) setupSetsValueText.text = TargetSets.ToString();
             if (setupRestValueText != null) setupRestValueText.text = $"{RestDurationSeconds}s";
         }
@@ -2105,7 +2159,21 @@ namespace RehabTrainer.AR_UI
         {
             return exercise == ExerciseType.PushUp
                 || exercise == ExerciseType.Plank
-                || exercise == ExerciseType.Situps;
+                || exercise == ExerciseType.Situps
+                || exercise == ExerciseType.ChildPose
+                || exercise == ExerciseType.GluteBridge
+                || exercise == ExerciseType.KneesToChest;
+        }
+
+        /// <summary>
+        /// Returns true for isometric hold exercises measured in valid seconds instead of repetitions.
+        /// </summary>
+        public static bool IsHoldExercise(ExerciseType exercise)
+        {
+            return exercise == ExerciseType.Plank
+                || exercise == ExerciseType.ChildPose
+                || exercise == ExerciseType.GluteBridge
+                || exercise == ExerciseType.KneesToChest;
         }
 
         /// <summary>
@@ -2147,6 +2215,10 @@ namespace RehabTrainer.AR_UI
                 else if (IsTwoSidedExercise(CurrentExercise))
                 {
                     readySummaryText.text = $"{TargetSets} serie × {TargetRepsPerSet} reps/gamba  •  Cambio 5s  •  Riposo {RestDurationSeconds}s";
+                }
+                else if (IsHoldExercise(CurrentExercise))
+                {
+                    readySummaryText.text = $"{TargetSets} serie × {TargetRepsPerSet}s tenuta  •  Riposo {RestDurationSeconds}s";
                 }
                 else
                 {
@@ -2357,7 +2429,11 @@ namespace RehabTrainer.AR_UI
             }
 
             if (repCountText != null)
-                repCountText.text = $"{_currentSetReps} / {TargetRepsPerSet}";
+            {
+                repCountText.text = IsHoldExercise(CurrentExercise)
+                    ? $"{_currentSetReps}s / {TargetRepsPerSet}s"
+                    : $"{_currentSetReps} / {TargetRepsPerSet}";
+            }
         }
 
         private void UpdateMatchBarVisual(float dt)
@@ -3023,6 +3099,9 @@ namespace RehabTrainer.AR_UI
                 case ExerciseType.KettlebellSwing: return "Kettlebell Swing";
                 case ExerciseType.Snatch:          return "Snatch";
                 case ExerciseType.Affondi:         return "Affondi";
+                case ExerciseType.ChildPose:       return "Child Pose";
+                case ExerciseType.GluteBridge:     return "Glute Bridge";
+                case ExerciseType.KneesToChest:    return "Knees to Chest";
                 default:                           return exercise.ToString();
             }
         }
@@ -3038,6 +3117,9 @@ namespace RehabTrainer.AR_UI
                 case ExerciseType.KettlebellSwing: return "Glutei / Schiena";
                 case ExerciseType.Snatch:          return "Spalle / Full Body";
                 case ExerciseType.Affondi:         return "Gambe / Glutei";
+                case ExerciseType.ChildPose:       return "Schiena / Mobilità";
+                case ExerciseType.GluteBridge:     return "Glutei / Lombari";
+                case ExerciseType.KneesToChest:    return "Lombari / Flessibilità";
                 default:                           return "Riabilitazione";
             }
         }

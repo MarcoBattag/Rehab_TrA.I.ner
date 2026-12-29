@@ -14,7 +14,10 @@ namespace RehabTrainer.Core
         Situps,
         KettlebellSwing,
         Snatch,
-        Affondi
+        Affondi,
+        ChildPose,
+        GluteBridge,
+        KneesToChest
     }
 
     /// <summary>

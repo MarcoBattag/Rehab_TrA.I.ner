@@ -636,7 +636,11 @@ namespace RehabTrainer.Math
             if (hasOrientationViolation)
             {
                 errorJoint = PoseLandmark.LeftHip;
-                correctionDir = (activeSettings.ExerciseType == ExerciseType.PushUp || activeSettings.ExerciseType == ExerciseType.Plank)
+                correctionDir = (activeSettings.ExerciseType == ExerciseType.PushUp
+                              || activeSettings.ExerciseType == ExerciseType.Plank
+                              || activeSettings.ExerciseType == ExerciseType.ChildPose
+                              || activeSettings.ExerciseType == ExerciseType.GluteBridge
+                              || activeSettings.ExerciseType == ExerciseType.KneesToChest)
                     ? Vector3.down
                     : Vector3.up;
             }
@@ -962,7 +966,11 @@ namespace RehabTrainer.Math
         {
             message = string.Empty;
 
-            bool requiresHorizontal = exercise == ExerciseType.PushUp || exercise == ExerciseType.Plank;
+            bool requiresHorizontal = exercise == ExerciseType.PushUp
+                                   || exercise == ExerciseType.Plank
+                                   || exercise == ExerciseType.ChildPose
+                                   || exercise == ExerciseType.GluteBridge
+                                   || exercise == ExerciseType.KneesToChest;
             bool requiresUpright = exercise == ExerciseType.AirSquat
                                 || exercise == ExerciseType.KettlebellSwing
                                 || exercise == ExerciseType.Snatch

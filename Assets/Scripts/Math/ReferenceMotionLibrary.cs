@@ -821,10 +821,14 @@ namespace RehabTrainer.Math
 
         private static int GetAnimatorExerciseIndex(ExerciseType exercise, int sideIndex = 0)
         {
-            if (exercise == ExerciseType.Affondi && sideIndex == 1)
-                return 7;
-
-            return (int)exercise;
+            switch (exercise)
+            {
+                case ExerciseType.Affondi:      return sideIndex == 1 ? 7 : 6;
+                case ExerciseType.ChildPose:    return 8;
+                case ExerciseType.GluteBridge:  return 9;
+                case ExerciseType.KneesToChest: return 10;
+                default:                        return (int)exercise;
+            }
         }
 
         private static string GetAnimatorStateName(ExerciseType exercise, int sideIndex = 0)
@@ -838,6 +842,9 @@ namespace RehabTrainer.Math
                 case ExerciseType.KettlebellSwing: return "KettlebellSwing";
                 case ExerciseType.Snatch:          return "Snatch";
                 case ExerciseType.Affondi:         return sideIndex == 1 ? "AffondiSinistra" : "AffondiDestra";
+                case ExerciseType.ChildPose:       return "ChildPose";
+                case ExerciseType.GluteBridge:     return "GluteBridge";
+                case ExerciseType.KneesToChest:    return "KneesToChest";
                 default:                           return "Squat";
             }
         }
