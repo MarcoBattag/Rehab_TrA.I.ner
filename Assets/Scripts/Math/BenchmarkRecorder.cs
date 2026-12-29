@@ -34,6 +34,8 @@ namespace RehabTrainer.Math
         [SerializeField, Min(0f)] private float autoStopSeconds = 10f;
         [Tooltip("Show a small clickable Start/Stop button in Game/Simulator view.")]
         [SerializeField] private bool showControlButton = true;
+        [Tooltip("Keep the benchmark button hidden on standalone mobile builds unless explicitly enabled.")]
+        [SerializeField] private bool hideButtonOnDevice = true;
 
         [Header("Live Status (Read-Only)")]
         [SerializeField] private bool isRecording;
@@ -301,7 +303,13 @@ namespace RehabTrainer.Math
             if (!showControlButton)
                 return;
 
-            float uiScale = Mathf.Clamp(Screen.width / 420f, 1f, 4f);
+#if !UNITY_EDITOR
+            if (hideButtonOnDevice)
+                return;
+#endif
+
+            Rect safe = Screen.safeArea;
+            float uiScale = Mathf.Clamp(Mathf.Min(safe.width, safe.height) / 420f, 1f, 3.5f);
             if (_buttonStyle == null)
             {
                 _buttonStyle = new GUIStyle(GUI.skin.button)
@@ -309,7 +317,7 @@ namespace RehabTrainer.Math
                     fontStyle = FontStyle.Bold
                 };
             }
-            _buttonStyle.fontSize = Mathf.RoundToInt(12f * uiScale);
+            _buttonStyle.fontSize = Mathf.RoundToInt(11f * uiScale);
 
             string label = isRecording
                 ? $"STOP REC ({elapsedSeconds:F1}s)"
@@ -319,9 +327,12 @@ namespace RehabTrainer.Math
             GUI.backgroundColor = isRecording ? new Color(0.95f, 0.25f, 0.25f) : new Color(0.15f, 0.65f, 0.45f);
 
             float margin = 10f * uiScale;
-            float btnW = 155f * uiScale;
-            float btnH = 24f * uiScale;
-            Rect rect = new Rect(Screen.width - btnW - margin, Screen.height * 0.215f, btnW, btnH);
+            float btnW = 148f * uiScale;
+            float btnH = 22f * uiScale;
+            float safeBottomGuiY = Screen.height - safe.yMin;
+            float bottomOffsetRatio = safe.width > safe.height ? 0.22f : 0.165f;
+            float guiY = Mathf.Max(Screen.height - safe.yMax + margin, safeBottomGuiY - safe.height * bottomOffsetRatio - btnH);
+            Rect rect = new Rect(safe.xMax - btnW - margin, guiY, btnW, btnH);
             if (GUI.Button(rect, label, _buttonStyle))
             {
                 ToggleRecording();

@@ -82,9 +82,13 @@ namespace RehabTrainer.AI
         private int _androidFallbackAttempts;
         private float _webCamStartTimestamp;
         private float _lastWebCamProcessTime;
+        private long _lastVideoFrame = -1;
         private int _sourceWidth;
         private int _sourceHeight;
         private Vector4 _letterboxScaleOffset = new Vector4(1f, 1f, 0f, 0f);
+
+        /// <summary>When true (e.g. inside menus or '?' guide), pauses GPU frame blitting without closing the camera hardware.</summary>
+        public bool IsProcessingPaused { get; set; }
 
         /// <summary>Oriented &amp; letterboxed square RenderTexture ready for BlazePose inference and UI preview.</summary>
         public RenderTexture SquareFrameTexture => _squareFrameRT;
@@ -175,6 +179,9 @@ namespace RehabTrainer.AI
             }
 #endif
 
+            if (IsProcessingPaused)
+                return;
+
             switch (_activeSource)
             {
                 case ActiveSourceKind.WebCam:
@@ -184,9 +191,14 @@ namespace RehabTrainer.AI
                 case ActiveSourceKind.Video:
                     if (_videoPlayer != null && _videoPlayer.isPlaying && _videoRT != null)
                     {
-                        _sourceWidth = _videoRT.width;
-                        _sourceHeight = _videoRT.height;
-                        BlitToSquareFrame(_videoRT, _sourceWidth, _sourceHeight, 0f, mirrorHorizontally, false);
+                        long currentFrame = _videoPlayer.frame;
+                        if (currentFrame != _lastVideoFrame)
+                        {
+                            _lastVideoFrame = currentFrame;
+                            _sourceWidth = _videoRT.width;
+                            _sourceHeight = _videoRT.height;
+                            BlitToSquareFrame(_videoRT, _sourceWidth, _sourceHeight, 0f, mirrorHorizontally, false);
+                        }
                     }
                     break;
 
@@ -364,7 +376,13 @@ namespace RehabTrainer.AI
                 };
             }
 
-            if (_squareFrameRT == null || _squareFrameRT.width != squareFrameSize)
+            int effectiveSquareSize = squareFrameSize;
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+            // Cap mobile square frame RT to 448x448: sharp fullscreen preview with lower GPU bandwidth
+            effectiveSquareSize = Mathf.Min(squareFrameSize, 448);
+#endif
+
+            if (_squareFrameRT == null || _squareFrameRT.width != effectiveSquareSize)
             {
                 if (_squareFrameRT != null)
                 {
@@ -372,7 +390,7 @@ namespace RehabTrainer.AI
                     Destroy(_squareFrameRT);
                 }
 
-                _squareFrameRT = new RenderTexture(squareFrameSize, squareFrameSize, 0, RenderTextureFormat.ARGB32)
+                _squareFrameRT = new RenderTexture(effectiveSquareSize, effectiveSquareSize, 0, RenderTextureFormat.ARGB32)
                 {
                     name = "BlazePose_SquareCameraFrame",
                     filterMode = FilterMode.Bilinear,
@@ -558,7 +576,14 @@ namespace RehabTrainer.AI
                 }
                 else
                 {
-                    _webCamTexture = new WebCamTexture(deviceName, requestedWidth, requestedHeight, requestedFps);
+                    int targetW = requestedWidth;
+                    int targetH = requestedHeight;
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+                    // Use 16:9 widescreen 854x480 on mobile: ~55% fewer pixels than 720p while preserving full 16:9 landscape FOV (no black side bars)
+                    targetW = Mathf.Min(requestedWidth, 854);
+                    targetH = Mathf.Min(requestedHeight, 480);
+#endif
+                    _webCamTexture = new WebCamTexture(deviceName, targetW, targetH, requestedFps);
                 }
                 _webCamTexture.Play();
             }

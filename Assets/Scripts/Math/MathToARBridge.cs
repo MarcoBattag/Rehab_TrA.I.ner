@@ -53,8 +53,10 @@ namespace RehabTrainer.Math
         [SerializeField] private bool showFullscreenWebcamBackground = true;
         [Tooltip("Keep full body (head to feet) visible with letterbox bars instead of filling 100% of the screen.")]
         [SerializeField] private bool fitFullBodyWithoutCropping = false;
-        [Tooltip("Shows a small unobtrusive AI latency/FPS readout during active workouts.")]
+        [Tooltip("Shows a small unobtrusive AI latency/FPS readout during active workouts (Editor / Simulator).")]
         [SerializeField] private bool showBenchmarkReadout = true;
+        [Tooltip("Keep the debug AI readout hidden on standalone Android/iOS builds so the app UI stays clean.")]
+        [SerializeField] private bool hideBenchmarkReadoutOnDevice = true;
 
         private Animator lastSyncedGhostAnimator;
         private bool usingLiveAI;
@@ -212,6 +214,19 @@ namespace RehabTrainer.Math
             }
 
             bool guideOpen = uiManager != null && uiManager.IsGuideModalOpen;
+            bool inWorkoutScreen = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
+
+            // Pause ONNX inference and camera GPU blitting in menus / '?' Guide Modal so mobile menus stay silky smooth at 60 FPS
+            if (usingLiveAI && aiPipeline != null)
+            {
+                bool shouldRunAI = inWorkoutScreen && !guideOpen;
+                aiPipeline.IsInferencePaused = !shouldRunAI;
+                if (aiPipeline.CameraProvider != null)
+                {
+                    aiPipeline.CameraProvider.IsProcessingPaused = !shouldRunAI;
+                }
+            }
+
             if (skeletonVisualizer != null)
             {
                 skeletonVisualizer.SetGuideModalSuppressed(guideOpen);
@@ -924,11 +939,17 @@ namespace RehabTrainer.Math
             if (!showBenchmarkReadout)
                 return;
 
+#if !UNITY_EDITOR
+            if (hideBenchmarkReadoutOnDevice)
+                return;
+#endif
+
             bool inWorkoutScreen = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
             if (!inWorkoutScreen)
                 return;
 
-            float uiScale = Mathf.Clamp(Screen.width / 420f, 1f, 4f);
+            Rect safe = Screen.safeArea;
+            float uiScale = Mathf.Clamp(Mathf.Min(safe.width, safe.height) / 420f, 1f, 3.5f);
             if (benchmarkLabelStyle == null)
             {
                 benchmarkLabelStyle = new GUIStyle(GUI.skin.box)
@@ -938,7 +959,7 @@ namespace RehabTrainer.Math
                     normal = { textColor = Color.white }
                 };
             }
-            benchmarkLabelStyle.fontSize = Mathf.RoundToInt(12f * uiScale);
+            benchmarkLabelStyle.fontSize = Mathf.RoundToInt(11f * uiScale);
 
             string fsmInfo = evaluator != null
                 ? $" | {evaluator.PrimaryJointAngleDeg:F0}° [{evaluator.CurrentFsmState}]"
@@ -960,9 +981,12 @@ namespace RehabTrainer.Math
             }
 
             float margin = 10f * uiScale;
-            float boxW = Mathf.Min(Screen.width - margin * 2f, 320f * uiScale);
-            float boxH = 24f * uiScale;
-            Rect rect = new Rect(margin, Screen.height * 0.215f, boxW, boxH);
+            float boxW = Mathf.Min(safe.width - margin * 2f, 275f * uiScale);
+            float boxH = 22f * uiScale;
+            float safeBottomGuiY = Screen.height - safe.yMin;
+            float bottomOffsetRatio = safe.width > safe.height ? 0.22f : 0.165f;
+            float guiY = Mathf.Max(Screen.height - safe.yMax + margin, safeBottomGuiY - safe.height * bottomOffsetRatio - boxH);
+            Rect rect = new Rect(safe.xMin + margin, guiY, boxW, boxH);
             GUI.Box(rect, text, benchmarkLabelStyle);
         }
     }

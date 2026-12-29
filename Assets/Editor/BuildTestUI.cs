@@ -563,14 +563,39 @@ namespace RehabTrainer.Editor
             addedListText.textWrappingMode = TextWrappingModes.Normal;
             SetTopCenterRect(addedListText.rectTransform, -122f, 820f, 82f);
 
-            GameObject gridGo = CreateUIObject("CircuitChipsGrid", card.transform);
-            SetTopCenterRect(gridGo.GetComponent<RectTransform>(), -230f, 820f, 340f);
+            GameObject scrollGo = CreateUIObject("CircuitChipsScrollView", card.transform);
+            SetTopCenterRect(scrollGo.GetComponent<RectTransform>(), -198f, 840f, 456f);
+            ScrollRect chipsSr = scrollGo.AddComponent<ScrollRect>();
+            chipsSr.horizontal = false;
+            chipsSr.vertical = true;
+            chipsSr.movementType = ScrollRect.MovementType.Elastic;
+            chipsSr.scrollSensitivity = 35f;
+
+            GameObject chipsViewport = CreateUIObject("Viewport", scrollGo.transform);
+            StretchWithPadding(chipsViewport.GetComponent<RectTransform>(), 0f, 0f);
+            chipsViewport.AddComponent<RectMask2D>();
+            chipsSr.viewport = chipsViewport.GetComponent<RectTransform>();
+
+            GameObject gridGo = CreateUIObject("CircuitChipsGrid", chipsViewport.transform);
+            RectTransform gridRt = gridGo.GetComponent<RectTransform>();
+            gridRt.anchorMin = new Vector2(0f, 1f);
+            gridRt.anchorMax = new Vector2(1f, 1f);
+            gridRt.pivot = new Vector2(0.5f, 1f);
+            gridRt.anchoredPosition = Vector2.zero;
+            gridRt.sizeDelta = Vector2.zero;
+
             GridLayoutGroup gl = gridGo.AddComponent<GridLayoutGroup>();
-            gl.cellSize = new Vector2(395f, 94f);
-            gl.spacing = new Vector2(24f, 20f);
+            gl.cellSize = new Vector2(395f, 76f);
+            gl.spacing = new Vector2(24f, 14f);
+            gl.padding = new RectOffset(0, 0, 4, 8);
             gl.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
             gl.constraintCount = 2;
             gl.childAlignment = TextAnchor.UpperCenter;
+
+            ContentSizeFitter gridCsf = gridGo.AddComponent<ContentSizeFitter>();
+            gridCsf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            gridCsf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            chipsSr.content = gridRt;
 
             chipButtons = new Button[SupportedExercises.Length];
             chipBgs = new Image[SupportedExercises.Length];
@@ -579,7 +604,7 @@ namespace RehabTrainer.Editor
             for (int i = 0; i < SupportedExercises.Length; i++)
             {
                 string label = WorkoutUIManager.GetExerciseDisplayName(SupportedExercises[i]);
-                Button btn = CreateFlatPillButton($"CircuitChip_{SupportedExercises[i]}", gridGo.transform, label, 28, new Color(0.91f, 0.95f, 0.97f, 1f), ColorDarkText, sprites.pill, new Vector2(395f, 94f));
+                Button btn = CreateFlatPillButton($"CircuitChip_{SupportedExercises[i]}", gridGo.transform, label, 28, new Color(0.91f, 0.95f, 0.97f, 1f), ColorDarkText, sprites.pill, new Vector2(395f, 76f));
                 chipButtons[i] = btn;
                 chipBgs[i] = btn.GetComponent<Image>();
                 chipLabels[i] = btn.GetComponentInChildren<TMP_Text>();
@@ -587,7 +612,7 @@ namespace RehabTrainer.Editor
 
             // Per-exercise Reps Stepper
             GameObject stepperHolder = CreateUIObject("StepRepsHolder", card.transform);
-            SetTopCenterRect(stepperHolder.GetComponent<RectTransform>(), -625f, 800f, 175f);
+            SetTopCenterRect(stepperHolder.GetComponent<RectTransform>(), -682f, 800f, 175f);
             CreateStepperRow("CircuitStep_RepsRow", stepperHolder.transform, "Ripetizioni per questo esercizio", "10", sprites, out repsMinusBtn, out repsValText, out repsPlusBtn);
 
             // Two stacked uniform 540px action buttons: "Prossimo Esercizio" + "Fine Circuito"
@@ -2148,7 +2173,7 @@ namespace RehabTrainer.Editor
             for (int i = 0; i < freqValues.Length; i++)
             {
                 SerializedProperty el = freqArr.GetArrayElementAtIndex(i);
-                el.FindPropertyRelative("frequency").enumValueIndex = i;
+                el.FindPropertyRelative("frequency").intValue = (int)freqValues[i];
                 el.FindPropertyRelative("button").objectReferenceValue = freqBtns[i];
                 el.FindPropertyRelative("background").objectReferenceValue = freqBgs[i];
                 el.FindPropertyRelative("label").objectReferenceValue = freqTxts[i];

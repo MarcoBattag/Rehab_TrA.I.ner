@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -17,6 +18,7 @@ namespace RehabTrainer.AR_UI
         [SerializeField, Range(1.05f, 1.6f)] private float punchScale = 1.28f;
         [SerializeField] private Color repFlashColor = new Color(0.75f, 0.98f, 0.88f, 0.96f);
 
+        private readonly Dictionary<GameObject, Coroutine> _panelFadeRoutines = new Dictionary<GameObject, Coroutine>();
         private Coroutine _repPunchRoutine;
         private Coroutine _cardFlashRoutine;
         private Color _originalCardColor;
@@ -24,6 +26,7 @@ namespace RehabTrainer.AR_UI
 
         /// <summary>
         /// Fades and subtly scales in a panel using a CanvasGroup (added automatically if missing).
+        /// Stops any in-flight enter coroutine on the same panel so fast menu transitions never get stuck.
         /// </summary>
         public void PlayPanelEnter(GameObject panel)
         {
@@ -34,7 +37,12 @@ namespace RehabTrainer.AR_UI
             if (cg == null)
                 cg = panel.AddComponent<CanvasGroup>();
 
-            StartCoroutine(FadeInRoutine(cg, panel.transform));
+            if (_panelFadeRoutines.TryGetValue(panel, out Coroutine running) && running != null)
+            {
+                StopCoroutine(running);
+            }
+
+            _panelFadeRoutines[panel] = StartCoroutine(FadeInRoutine(panel, cg, panel.transform));
         }
 
         /// <summary>
@@ -66,7 +74,7 @@ namespace RehabTrainer.AR_UI
             }
         }
 
-        private IEnumerator FadeInRoutine(CanvasGroup cg, Transform target)
+        private IEnumerator FadeInRoutine(GameObject panel, CanvasGroup cg, Transform target)
         {
             float elapsed = 0f;
             float duration = Mathf.Max(0.05f, panelFadeDuration);
@@ -77,7 +85,7 @@ namespace RehabTrainer.AR_UI
 
             while (elapsed < duration)
             {
-                if (cg == null) yield break;
+                if (cg == null || target == null) break;
                 elapsed += Time.unscaledDeltaTime;
                 float t = Mathf.Clamp01(elapsed / duration);
                 float eased = 1f - Mathf.Pow(1f - t, 3f); // EaseOutCubic
@@ -90,8 +98,12 @@ namespace RehabTrainer.AR_UI
             if (cg != null)
             {
                 cg.alpha = 1f;
-                target.localScale = Vector3.one;
+                if (target != null)
+                    target.localScale = Vector3.one;
             }
+
+            if (panel != null)
+                _panelFadeRoutines.Remove(panel);
         }
 
         private IEnumerator PunchScaleRoutine(Transform target)
