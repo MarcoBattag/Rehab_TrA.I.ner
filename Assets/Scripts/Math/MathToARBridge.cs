@@ -906,6 +906,9 @@ namespace RehabTrainer.Math
                 ExerciseType.KettlebellSwing => "KettlebellSwing",
                 ExerciseType.Snatch => "Snatch",
                 ExerciseType.Affondi => sideIndex == 1 ? "AffondiSinistra" : "AffondiDestra",
+                ExerciseType.ChildPose => "ChildPose",
+                ExerciseType.GluteBridge => "GluteBridge",
+                ExerciseType.KneesToChest => "KneesToChest",
                 _ => "Squat"
             };
 
