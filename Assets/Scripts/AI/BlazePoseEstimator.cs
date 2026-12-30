@@ -47,6 +47,27 @@ namespace RehabTrainer.AI
         private int _framesSinceDetection;
         private readonly Stopwatch _stopwatch = new Stopwatch();
 
+        // Non-blocking async GPU readback state machine (prevents CPU<->GPU pipeline stalls on mobile)
+        private enum AsyncStage
+        {
+            Idle,
+            WaitingDetector,
+            WaitingLandmark
+        }
+
+        private AsyncStage _asyncStage = AsyncStage.Idle;
+        private float _asyncStageStartTime;
+        private PoseRoi _asyncActiveRoi;
+        private bool _asyncCompensateRoiRotation = true;
+        private float _asyncDetectionThreshold = 0.5f;
+        private float _asyncPosePresenceThreshold = 0.5f;
+        private RenderTexture _asyncPendingFrame;
+        private Tensor<float> _pendingDetBoxes;
+        private Tensor<float> _pendingDetScores;
+        private Tensor<float> _pendingLmScore;
+        private Tensor<float> _pendingLm2D;
+        private Tensor<float> _pendingLmWorld;
+
         public bool IsInitialized { get; private set; }
         public bool UsedGpu { get; private set; }
         public bool LastFrameRanDetector { get; private set; }
@@ -165,6 +186,216 @@ namespace RehabTrainer.AI
         {
             _trackedRoi = new PoseRoi { isValid = false };
             _framesSinceDetection = 0;
+            ResetAsyncState();
+        }
+
+        public bool IsAsyncBusy => _asyncStage != AsyncStage.Idle;
+
+        private void ResetAsyncState()
+        {
+            _asyncStage = AsyncStage.Idle;
+            _asyncPendingFrame = null;
+            _pendingDetBoxes = null;
+            _pendingDetScores = null;
+            _pendingLmScore = null;
+            _pendingLm2D = null;
+            _pendingLmWorld = null;
+        }
+
+        /// <summary>
+        /// Non-blocking frame step using GPU ReadbackRequest() + IsReadbackRequestDone().
+        /// Schedules inference without stalling the main thread; returns true ONLY on the frame
+        /// a completed pose result (detected or not) is ready.
+        /// </summary>
+        public bool TryStepAsync(
+            RenderTexture newSquareFrame,
+            out bool hasPose,
+            out float inferenceTimeMs,
+            Vector3[] outWorldLandmarks,
+            float[] outVisibility,
+            float detectionThreshold = 0.5f,
+            float posePresenceThreshold = 0.5f,
+            bool useRoiTracking = true,
+            int forceRedetectInterval = 0,
+            bool compensateRoiRotation = true)
+        {
+            hasPose = false;
+            inferenceTimeMs = 0f;
+
+            if (!IsInitialized)
+                return false;
+
+            // Watchdog: recover cleanly if an async readback is interrupted (e.g. app backgrounded)
+            if (_asyncStage != AsyncStage.Idle && (Time.unscaledTime - _asyncStageStartTime) > 0.6f)
+            {
+                ResetAsyncState();
+            }
+
+            if (_asyncStage == AsyncStage.Idle)
+            {
+                if (newSquareFrame == null)
+                    return false;
+
+                _asyncPendingFrame = newSquareFrame;
+                _asyncDetectionThreshold = detectionThreshold;
+                _asyncPosePresenceThreshold = posePresenceThreshold;
+                _asyncCompensateRoiRotation = compensateRoiRotation;
+                _stopwatch.Restart();
+                LastFrameRanDetector = false;
+
+                bool shouldRunDetector = !useRoiTracking
+                    || !_trackedRoi.isValid
+                    || (forceRedetectInterval > 0 && _framesSinceDetection >= forceRedetectInterval);
+
+                if (shouldRunDetector)
+                {
+                    LastFrameRanDetector = true;
+                    _framesSinceDetection = 0;
+                    ScheduleDetectorAsync(newSquareFrame);
+                }
+                else
+                {
+                    ScheduleLandmarkAsync(newSquareFrame, _trackedRoi);
+                }
+                return false;
+            }
+
+            if (_asyncStage == AsyncStage.WaitingDetector)
+            {
+                if (_pendingDetBoxes == null || _pendingDetScores == null)
+                {
+                    ResetAsyncState();
+                    return false;
+                }
+
+                if (!_pendingDetBoxes.IsReadbackRequestDone() || !_pendingDetScores.IsReadbackRequestDone())
+                    return false;
+
+                using Tensor<float> boxesCpu = _pendingDetBoxes.ReadbackAndClone();
+                using Tensor<float> scoresCpu = _pendingDetScores.ReadbackAndClone();
+                float[] rawBoxes = boxesCpu.DownloadToArray();
+                float[] rawScores = scoresCpu.DownloadToArray();
+
+                _trackedRoi = BlazePoseAnchors.DecodeBestRoi(rawBoxes, rawScores, _asyncDetectionThreshold);
+                _pendingDetBoxes = null;
+                _pendingDetScores = null;
+
+                if (_trackedRoi.isValid && _asyncPendingFrame != null)
+                {
+                    ScheduleLandmarkAsync(_asyncPendingFrame, _trackedRoi);
+                    return false;
+                }
+
+                _stopwatch.Stop();
+                inferenceTimeMs = (float)_stopwatch.Elapsed.TotalMilliseconds;
+                LastPoseScore = 0f;
+                ResetAsyncState();
+                hasPose = false;
+                return true;
+            }
+
+            if (_asyncStage == AsyncStage.WaitingLandmark)
+            {
+                if (_pendingLmScore == null || _pendingLm2D == null || _pendingLmWorld == null)
+                {
+                    ResetAsyncState();
+                    return false;
+                }
+
+                if (!_pendingLmScore.IsReadbackRequestDone()
+                    || !_pendingLm2D.IsReadbackRequestDone()
+                    || !_pendingLmWorld.IsReadbackRequestDone())
+                {
+                    return false;
+                }
+
+                using Tensor<float> scoreCpu = _pendingLmScore.ReadbackAndClone();
+                float poseScore = scoreCpu[0];
+                LastPoseScore = poseScore;
+
+                bool ok = false;
+                if (poseScore >= _asyncPosePresenceThreshold)
+                {
+                    using Tensor<float> lm2DCpu = _pendingLm2D.ReadbackAndClone();
+                    using Tensor<float> worldCpu = _pendingLmWorld.ReadbackAndClone();
+                    float[] lm2D = lm2DCpu.DownloadToArray();
+                    float[] world3D = worldCpu.DownloadToArray();
+                    DecodeLandmarks(lm2D, world3D, _asyncActiveRoi, poseScore, _asyncCompensateRoiRotation, outWorldLandmarks, outVisibility);
+                    ok = true;
+                }
+
+                if (ok)
+                {
+                    _framesSinceDetection++;
+                }
+                else
+                {
+                    _trackedRoi.isValid = false;
+                    _framesSinceDetection = 0;
+                }
+
+                _stopwatch.Stop();
+                inferenceTimeMs = (float)_stopwatch.Elapsed.TotalMilliseconds;
+                ResetAsyncState();
+                hasPose = ok;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void ScheduleDetectorAsync(RenderTexture squareFrame)
+        {
+            Graphics.Blit(squareFrame, _detectorRT);
+            TextureConverter.ToTensor(_detectorRT, _detectorInputTensor, _detectorTransform);
+            _detectorWorker.Schedule(_detectorInputTensor);
+
+            _pendingDetBoxes = _detectorWorker.PeekOutput(_detectorBoxesOutputName) as Tensor<float>;
+            _pendingDetScores = _detectorWorker.PeekOutput(_detectorScoresOutputName) as Tensor<float>;
+            if (_pendingDetBoxes == null || _pendingDetScores == null)
+            {
+                ResetAsyncState();
+                return;
+            }
+
+            _pendingDetBoxes.ReadbackRequest();
+            _pendingDetScores.ReadbackRequest();
+            _asyncStage = AsyncStage.WaitingDetector;
+            _asyncStageStartTime = Time.unscaledTime;
+        }
+
+        private void ScheduleLandmarkAsync(RenderTexture squareFrame, PoseRoi roi)
+        {
+            if (_preprocessMaterial != null)
+            {
+                _preprocessMaterial.SetVector(
+                    RoiParamsId,
+                    new Vector4(roi.center.x, roi.center.y, roi.size, roi.rotationRad));
+                Graphics.Blit(squareFrame, _landmarkCropRT, _preprocessMaterial, 1);
+            }
+            else
+            {
+                Graphics.Blit(squareFrame, _landmarkCropRT);
+            }
+
+            TextureConverter.ToTensor(_landmarkCropRT, _landmarkInputTensor, _landmarkTransform);
+            _landmarkWorker.Schedule(_landmarkInputTensor);
+
+            _pendingLmScore = _landmarkWorker.PeekOutput(_landmarkScoreOutputName) as Tensor<float>;
+            _pendingLm2D = _landmarkWorker.PeekOutput(_landmark2DOutputName) as Tensor<float>;
+            _pendingLmWorld = _landmarkWorker.PeekOutput(_landmarkWorldOutputName) as Tensor<float>;
+            if (_pendingLmScore == null || _pendingLm2D == null || _pendingLmWorld == null)
+            {
+                ResetAsyncState();
+                return;
+            }
+
+            _pendingLmScore.ReadbackRequest();
+            _pendingLm2D.ReadbackRequest();
+            _pendingLmWorld.ReadbackRequest();
+            _asyncActiveRoi = roi;
+            _asyncStage = AsyncStage.WaitingLandmark;
+            _asyncStageStartTime = Time.unscaledTime;
         }
 
         /// <summary>
@@ -317,6 +548,19 @@ namespace RehabTrainer.AI
             float[] lm2D = lm2DCpu.DownloadToArray();
             float[] world3D = worldCpu.DownloadToArray();
 
+            DecodeLandmarks(lm2D, world3D, roi, poseScore, compensateRoiRotation, outWorldLandmarks, outVisibility);
+            return true;
+        }
+
+        private void DecodeLandmarks(
+            float[] lm2D,
+            float[] world3D,
+            PoseRoi roi,
+            float poseScore,
+            bool compensateRoiRotation,
+            Vector3[] outWorldLandmarks,
+            float[] outVisibility)
+        {
             float cosR = Mathf.Cos(roi.rotationRad);
             float sinR = Mathf.Sin(roi.rotationRad);
             float invCrop = 1f / LandmarkSize;
@@ -366,8 +610,6 @@ namespace RehabTrainer.AI
                     _trackedRoi = tracked;
                 }
             }
-
-            return true;
         }
 
         private static Vector2 MapCropToSquare(float u, float v, PoseRoi roi, float cosR, float sinR)
@@ -396,6 +638,7 @@ namespace RehabTrainer.AI
         public void Dispose()
         {
             IsInitialized = false;
+            ResetAsyncState();
 
             _detectorWorker?.Dispose();
             _detectorWorker = null;

@@ -97,7 +97,35 @@ namespace RehabTrainer.AR_UI
 
         private void Awake()
         {
+            RepairFrequencyButtonBindings();
             BindControls();
+        }
+
+        /// <summary>
+        /// Repairs serialized NotificationFrequency enum indices in existing scenes where enumValueIndex
+        /// shifted Custom (0) onto the first button ("2 volte / sett").
+        /// </summary>
+        private void RepairFrequencyButtonBindings()
+        {
+            if (frequencyButtons == null)
+                return;
+
+            for (int i = 0; i < frequencyButtons.Length; i++)
+            {
+                string txt = frequencyButtons[i].label != null ? frequencyButtons[i].label.text : string.Empty;
+                if (string.IsNullOrEmpty(txt))
+                    continue;
+
+                string lower = txt.ToLowerInvariant();
+                if (lower.Contains("2"))
+                    frequencyButtons[i].frequency = NotificationFrequency.TwoPerWeek;
+                else if (lower.Contains("3"))
+                    frequencyButtons[i].frequency = NotificationFrequency.ThreePerWeek;
+                else if (lower.Contains("4"))
+                    frequencyButtons[i].frequency = NotificationFrequency.FourPerWeek;
+                else if (lower.Contains("person"))
+                    frequencyButtons[i].frequency = NotificationFrequency.Custom;
+            }
         }
 
         private void OnDestroy()
@@ -113,6 +141,8 @@ namespace RehabTrainer.AR_UI
             _profile = existingProfile != null ? existingProfile : UserProfileStore.Load();
             if (_profile.selectedBodyAreas == null)
                 _profile.selectedBodyAreas = new List<BodyArea>();
+            if (_profile.customDaysPerWeek < 1 || _profile.customDaysPerWeek > 7)
+                _profile.customDaysPerWeek = 3;
 
             if (onboardingRoot != null)
                 onboardingRoot.SetActive(true);
@@ -248,6 +278,16 @@ namespace RehabTrainer.AR_UI
 
             if (progressBarFill != null)
             {
+                // Avoid 9-slice horizontal pinching on the thin 16px progress bar track
+                if (progressBarFill.type == Image.Type.Sliced)
+                    progressBarFill.type = Image.Type.Simple;
+                if (progressBarFill.transform.parent != null)
+                {
+                    Image trackImg = progressBarFill.transform.parent.GetComponent<Image>();
+                    if (trackImg != null && trackImg.type == Image.Type.Sliced)
+                        trackImg.type = Image.Type.Simple;
+                }
+
                 float progress = (_currentStep + 1f) / TotalSteps;
                 RectTransform rt = progressBarFill.rectTransform;
                 rt.anchorMin = Vector2.zero;

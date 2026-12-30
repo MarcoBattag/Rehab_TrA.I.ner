@@ -417,6 +417,8 @@ namespace RehabTrainer.AR_UI
         {
             Application.targetFrameRate = 60;
             SafeAreaFitter.ApplyModernSystemBars();
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = 60;
             Screen.orientation = ScreenOrientation.Portrait;
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             _targetBarColor = greenColor;
@@ -430,7 +432,6 @@ namespace RehabTrainer.AR_UI
             LoadSessionHistory();
             LoadSavedCircuits();
             EnsureAffondiUIButtons();
-            FixCircuitStepChipsLayout();
             EnsureExtraSummaryAndExitUI();
             ApplySafeAreaToAllPanels();
             SetupAndroidBackInputAction();
@@ -488,6 +489,93 @@ namespace RehabTrainer.AR_UI
             for (int e = 0; e < dynamicExercises.Length; e++)
             {
                 EnsureSingleExerciseUIBindings(dynamicExercises[e]);
+            }
+
+            FixCircuitStepChipsLayout();
+        }
+
+        /// <summary>
+        /// Refits the "Crea Circuito" exercise chips grid into a clean masked ScrollRect sized for 10+ exercises
+        /// and shifts the reps stepper row down so chips never overlap the "- 10 +" controls on mobile screens.
+        /// </summary>
+        private void FixCircuitStepChipsLayout()
+        {
+            if (circuitStepPanel == null)
+                return;
+
+            Transform cardTr = circuitStepPanel.transform.Find("CircuitStepCard")
+                            ?? circuitStepPanel.transform.Find("SafeAreaContainer/CircuitStepCard");
+            if (cardTr == null)
+                return;
+
+            Transform gridTr = cardTr.Find("CircuitChipsGrid");
+            if (gridTr != null && cardTr.Find("CircuitChipsScrollView") == null)
+            {
+                RectTransform gridRt = gridTr.GetComponent<RectTransform>();
+                GridLayoutGroup gl = gridTr.GetComponent<GridLayoutGroup>();
+
+                // Create masked ScrollView container occupying y = [-198 .. -654] (height 456px)
+                GameObject scrollGo = new GameObject("CircuitChipsScrollView", typeof(RectTransform), typeof(ScrollRect));
+                scrollGo.transform.SetParent(cardTr, false);
+                scrollGo.transform.SetSiblingIndex(gridTr.GetSiblingIndex());
+
+                RectTransform scrollRt = scrollGo.GetComponent<RectTransform>();
+                scrollRt.anchorMin = new Vector2(0.5f, 1f);
+                scrollRt.anchorMax = new Vector2(0.5f, 1f);
+                scrollRt.pivot = new Vector2(0.5f, 1f);
+                scrollRt.anchoredPosition = new Vector2(0f, -198f);
+                scrollRt.sizeDelta = new Vector2(840f, 456f);
+
+                ScrollRect sr = scrollGo.GetComponent<ScrollRect>();
+                sr.horizontal = false;
+                sr.vertical = true;
+                sr.movementType = ScrollRect.MovementType.Elastic;
+                sr.scrollSensitivity = 35f;
+
+                GameObject viewportGo = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D));
+                viewportGo.transform.SetParent(scrollGo.transform, false);
+                RectTransform vpRt = viewportGo.GetComponent<RectTransform>();
+                vpRt.anchorMin = Vector2.zero;
+                vpRt.anchorMax = Vector2.one;
+                vpRt.offsetMin = Vector2.zero;
+                vpRt.offsetMax = Vector2.zero;
+                sr.viewport = vpRt;
+
+                // Reparent the existing grid inside Viewport as scrollable Content
+                gridTr.SetParent(viewportGo.transform, false);
+                if (gridRt != null)
+                {
+                    gridRt.anchorMin = new Vector2(0f, 1f);
+                    gridRt.anchorMax = new Vector2(1f, 1f);
+                    gridRt.pivot = new Vector2(0.5f, 1f);
+                    gridRt.anchoredPosition = Vector2.zero;
+                    gridRt.sizeDelta = Vector2.zero;
+                }
+
+                if (gl != null)
+                {
+                    gl.cellSize = new Vector2(395f, 76f);
+                    gl.spacing = new Vector2(24f, 14f);
+                    gl.padding = new RectOffset(0, 0, 4, 8);
+                    gl.childAlignment = TextAnchor.UpperCenter;
+                }
+
+                ContentSizeFitter csf = gridTr.GetComponent<ContentSizeFitter>() ?? gridTr.gameObject.AddComponent<ContentSizeFitter>();
+                csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+                csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+                sr.content = gridRt;
+            }
+
+            // Shift the Reps stepper cleanly below the 10-chip area (into the whitespace above the action buttons)
+            Transform stepperTr = cardTr.Find("StepRepsHolder");
+            if (stepperTr != null)
+            {
+                RectTransform stepRt = stepperTr.GetComponent<RectTransform>();
+                if (stepRt != null)
+                {
+                    stepRt.anchoredPosition = new Vector2(0f, -682f);
+                }
             }
         }
 
@@ -594,88 +682,6 @@ namespace RehabTrainer.AR_UI
             }
         }
 
-        /// <summary>
-        /// Refits the "Crea Circuito" exercise chips grid into a clean masked ScrollRect sized for 10+ exercises
-        /// and shifts the reps/seconds stepper cleanly below it so chips never overlap the "- 10 +" controls.
-        /// </summary>
-        private void FixCircuitStepChipsLayout()
-        {
-            if (circuitStepPanel == null)
-                return;
-
-            Transform cardTr = circuitStepPanel.transform.Find("CircuitStepCard")
-                            ?? circuitStepPanel.transform.Find("SafeAreaContainer/CircuitStepCard");
-            if (cardTr == null)
-                return;
-
-            Transform gridTr = cardTr.Find("CircuitChipsGrid");
-            if (gridTr != null && cardTr.Find("CircuitChipsScrollView") == null)
-            {
-                GameObject scrollGo = new GameObject("CircuitChipsScrollView", typeof(RectTransform), typeof(ScrollRect));
-                scrollGo.transform.SetParent(cardTr, false);
-                scrollGo.transform.SetSiblingIndex(gridTr.GetSiblingIndex());
-
-                RectTransform scrollRt = scrollGo.GetComponent<RectTransform>();
-                scrollRt.anchorMin = new Vector2(0.5f, 1f);
-                scrollRt.anchorMax = new Vector2(0.5f, 1f);
-                scrollRt.pivot = new Vector2(0.5f, 1f);
-                scrollRt.anchoredPosition = new Vector2(0f, -198f);
-                scrollRt.sizeDelta = new Vector2(840f, 456f);
-
-                GameObject viewportGo = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D));
-                viewportGo.transform.SetParent(scrollGo.transform, false);
-                RectTransform vpRt = viewportGo.GetComponent<RectTransform>();
-                vpRt.anchorMin = Vector2.zero;
-                vpRt.anchorMax = Vector2.one;
-                vpRt.offsetMin = Vector2.zero;
-                vpRt.offsetMax = Vector2.zero;
-
-                gridTr.SetParent(viewportGo.transform, false);
-                RectTransform gridRt = gridTr.GetComponent<RectTransform>();
-                if (gridRt != null)
-                {
-                    gridRt.anchorMin = new Vector2(0f, 1f);
-                    gridRt.anchorMax = new Vector2(1f, 1f);
-                    gridRt.pivot = new Vector2(0.5f, 1f);
-                    gridRt.anchoredPosition = Vector2.zero;
-                    gridRt.sizeDelta = Vector2.zero;
-                }
-
-                GridLayoutGroup glg = gridTr.GetComponent<GridLayoutGroup>();
-                if (glg != null)
-                {
-                    glg.cellSize = new Vector2(395f, 76f);
-                    glg.spacing = new Vector2(24f, 14f);
-                    glg.padding = new RectOffset(0, 0, 4, 8);
-                    glg.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-                    glg.constraintCount = 2;
-                    glg.childAlignment = TextAnchor.UpperCenter;
-                }
-
-                ContentSizeFitter csf = gridTr.GetComponent<ContentSizeFitter>() ?? gridTr.gameObject.AddComponent<ContentSizeFitter>();
-                csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
-                csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-
-                ScrollRect sr = scrollGo.GetComponent<ScrollRect>();
-                sr.viewport = vpRt;
-                sr.content = gridRt;
-                sr.horizontal = false;
-                sr.vertical = true;
-                sr.movementType = ScrollRect.MovementType.Elastic;
-                sr.scrollSensitivity = 35f;
-            }
-
-            Transform stepperTr = cardTr.Find("StepRepsHolder");
-            if (stepperTr != null)
-            {
-                RectTransform stepperRt = stepperTr.GetComponent<RectTransform>();
-                if (stepperRt != null)
-                {
-                    stepperRt.anchoredPosition = new Vector2(0f, -682f);
-                }
-            }
-        }
-
         private void SetupAndroidBackInputAction()
         {
 #if ENABLE_INPUT_SYSTEM
@@ -774,20 +780,33 @@ namespace RehabTrainer.AR_UI
 
         private void ApplySafeAreaToAllPanels()
         {
-            SafeAreaFitter.WrapPanelChildren(homePanel);
+            AttachSafeCardFit(SafeAreaFitter.WrapPanelChildren(homePanel), "HomeCard", headerReservedHeight: 40f);
             SafeAreaFitter.WrapPanelChildren(exerciseSelectPanel);
-            SafeAreaFitter.WrapPanelChildren(exerciseSetupPanel);
-            SafeAreaFitter.WrapPanelChildren(circuitStepPanel);
-            SafeAreaFitter.WrapPanelChildren(circuitConfigPanel);
+            AttachSafeCardFit(SafeAreaFitter.WrapPanelChildren(exerciseSetupPanel), "SetupCard", headerReservedHeight: 210f);
+            AttachSafeCardFit(SafeAreaFitter.WrapPanelChildren(circuitStepPanel), "CircuitStepCard", headerReservedHeight: 210f);
+            AttachSafeCardFit(SafeAreaFitter.WrapPanelChildren(circuitConfigPanel), "CircuitConfigCard", headerReservedHeight: 210f);
             SafeAreaFitter.WrapPanelChildren(savedCircuitsPanel);
-            SafeAreaFitter.WrapPanelChildren(profilePanel);
+            AttachSafeCardFit(SafeAreaFitter.WrapPanelChildren(profilePanel), "ProfileCard", headerReservedHeight: 210f);
             SafeAreaFitter.WrapPanelChildren(resultsPanel);
             SafeAreaFitter.WrapPanelChildren(settingsPanel);
             SafeAreaFitter.WrapPanelChildren(workoutPanel);
-            SafeAreaFitter.WrapPanelChildren(summaryPanel);
+            AttachSafeCardFit(SafeAreaFitter.WrapPanelChildren(summaryPanel), "SummaryCard", headerReservedHeight: 40f);
             if (onboardingManager != null)
                 SafeAreaFitter.WrapPanelChildren(onboardingManager.gameObject);
             EnsureOrientationButtonClickable();
+        }
+
+        private static void AttachSafeCardFit(RectTransform safeContainer, string cardName, float headerReservedHeight)
+        {
+            if (safeContainer == null || string.IsNullOrEmpty(cardName))
+                return;
+
+            Transform cardTr = safeContainer.Find(cardName);
+            if (cardTr == null)
+                return;
+
+            SafeAreaCardFitter cardFitter = cardTr.GetComponent<SafeAreaCardFitter>() ?? cardTr.gameObject.AddComponent<SafeAreaCardFitter>();
+            cardFitter.Configure(safeContainer, headerReservedHeight);
         }
 
         private void ShowExitConfirmModal()

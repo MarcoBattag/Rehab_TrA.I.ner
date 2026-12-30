@@ -150,4 +150,75 @@ namespace RehabTrainer.AR_UI
             _rectTransform.offsetMax = Vector2.zero;
         }
     }
+
+    /// <summary>
+    /// Automatically scales down a fixed-height centered card when the parent SafeAreaContainer
+    /// (minus any top header bar) is shorter than the card, preventing top-header overlap or bottom clipping
+    /// on shorter Android screens / devices with tall system bars.
+    /// </summary>
+    [DisallowMultipleComponent]
+    [RequireComponent(typeof(RectTransform))]
+    public class SafeAreaCardFitter : MonoBehaviour
+    {
+        private RectTransform _cardRt;
+        private RectTransform _containerRt;
+        private float _headerReservedHeight;
+        private Vector2 _baseAnchoredPos;
+        private bool _initialized;
+        private Vector2 _lastContainerSize;
+
+        public void Configure(RectTransform container, float headerReservedHeight)
+        {
+            _cardRt = GetComponent<RectTransform>();
+            _containerRt = container;
+            _headerReservedHeight = Mathf.Max(0f, headerReservedHeight);
+            if (!_initialized && _cardRt != null)
+            {
+                _baseAnchoredPos = _cardRt.anchoredPosition;
+                _initialized = true;
+            }
+            UpdateFit(force: true);
+        }
+
+        private void OnEnable()
+        {
+            UpdateFit(force: true);
+        }
+
+        private void LateUpdate()
+        {
+            UpdateFit(force: false);
+        }
+
+        private void UpdateFit(bool force)
+        {
+            if (!_initialized || _cardRt == null || _containerRt == null)
+                return;
+
+            Vector2 size = _containerRt.rect.size;
+            if (size.x < 10f || size.y < 10f)
+                return;
+
+            if (!force && (size - _lastContainerSize).sqrMagnitude < 0.25f)
+                return;
+
+            _lastContainerSize = size;
+
+            float bottomMargin = 32f;
+            float availH = Mathf.Max(200f, size.y - _headerReservedHeight - bottomMargin);
+            float availW = Mathf.Max(200f, size.x - 40f);
+
+            float cardH = Mathf.Max(1f, _cardRt.rect.height);
+            float cardW = Mathf.Max(1f, _cardRt.rect.width);
+
+            float scale = Mathf.Min(1f, availH / cardH, availW / cardW);
+            _cardRt.localScale = new Vector3(scale, scale, 1f);
+
+            // Center vertically inside the free region below the header bar
+            float freeCenterOffsetY = -(_headerReservedHeight - bottomMargin) * 0.5f;
+            _cardRt.anchoredPosition = _headerReservedHeight > 60f
+                ? new Vector2(_baseAnchoredPos.x, freeCenterOffsetY)
+                : _baseAnchoredPos;
+        }
+    }
 }

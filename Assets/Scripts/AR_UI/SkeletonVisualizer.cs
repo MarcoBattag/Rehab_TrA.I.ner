@@ -68,6 +68,7 @@ namespace RehabTrainer.AR_UI
         [SerializeField] private GameObject jointPrefab;
         [SerializeField, Min(0.01f)] private float jointRadius = 0.032f;
         [SerializeField, Min(0.002f)] private float boneWidth = 0.014f;
+        [SerializeField, Range(0f, 0.2f)] private float cameraForwardOffset = 0.06f;
         [SerializeField, Range(0f, 1f)] private float minVisibility = 0.5f;
         [SerializeField] private bool showFaceLandmarks = false;
 
@@ -137,6 +138,7 @@ namespace RehabTrainer.AR_UI
                 uiManager.OnExerciseSelected += HandleExerciseSelected;
                 uiManager.OnWorkoutEnded += HandleWorkoutEnded;
                 uiManager.OnSkeletonVisibilitySettingChanged += SetVisible;
+                uiManager.OnGreenThresholdSettingChanged += HandleGreenThresholdChanged;
             }
         }
 
@@ -153,16 +155,25 @@ namespace RehabTrainer.AR_UI
                 uiManager.OnExerciseSelected -= HandleExerciseSelected;
                 uiManager.OnWorkoutEnded -= HandleWorkoutEnded;
                 uiManager.OnSkeletonVisibilitySettingChanged -= SetVisible;
+                uiManager.OnGreenThresholdSettingChanged -= HandleGreenThresholdChanged;
             }
         }
 
         private void Start()
         {
             if (uiManager != null)
+            {
                 _visible = uiManager.ShowSkeletonEnabled;
+                greenColorThreshold = uiManager.GreenThresholdSetting;
+            }
 
             _inWorkout = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
             RefreshRootVisibility();
+        }
+
+        private void HandleGreenThresholdChanged(float newThreshold)
+        {
+            greenColorThreshold = Mathf.Clamp(newThreshold, 55f, 95f);
         }
 
         private void OnDestroy()
@@ -188,6 +199,17 @@ namespace RehabTrainer.AR_UI
                 return;
             }
 
+            // Dynamic proportional scale based on projected torso size so joints/bones look crisp near and far
+            float dynamicScale = ComputeProportionalBodyScale(in frame);
+            float effectiveJointRadius = jointRadius * dynamicScale;
+            float effectiveBoneWidth = boneWidth * dynamicScale;
+
+            // Pull skeleton slightly toward camera so it stays sharp in front of the green Ghost Avatar without Z-fighting
+            Camera cam = Camera.main;
+            Vector3 forwardPull = (cam != null && cameraForwardOffset > 0f)
+                ? -cam.transform.forward * cameraForwardOffset
+                : Vector3.zero;
+
             // Update 33 joints
             for (int i = 0; i < PoseFrame.LandmarkCount; i++)
             {
@@ -200,10 +222,10 @@ namespace RehabTrainer.AR_UI
 
                 if (visible)
                 {
-                    _jointTransforms[i].position = frame.landmarks[i];
+                    _jointTransforms[i].position = frame.landmarks[i] + forwardPull;
 
                     bool isErr = _hasError && i == (int)_errorJoint;
-                    float scale = isErr ? jointRadius * 2.8f : jointRadius * 2f;
+                    float scale = isErr ? effectiveJointRadius * 2.8f : effectiveJointRadius * 2f;
                     _jointTransforms[i].localScale = Vector3.one * scale;
 
                     if (_jointRenderers[i] != null)
@@ -226,10 +248,36 @@ namespace RehabTrainer.AR_UI
 
                 if (showBone)
                 {
-                    lr.SetPosition(0, frame.landmarks[idxA]);
-                    lr.SetPosition(1, frame.landmarks[idxB]);
+                    lr.startWidth = effectiveBoneWidth;
+                    lr.endWidth = effectiveBoneWidth;
+                    lr.SetPosition(0, frame.landmarks[idxA] + forwardPull);
+                    lr.SetPosition(1, frame.landmarks[idxB] + forwardPull);
                 }
             }
+        }
+
+        private float ComputeProportionalBodyScale(in PoseFrame frame)
+        {
+            bool hasLS = frame.GetVisibility(PoseLandmark.LeftShoulder) >= minVisibility;
+            bool hasRS = frame.GetVisibility(PoseLandmark.RightShoulder) >= minVisibility;
+            bool hasLH = frame.GetVisibility(PoseLandmark.LeftHip) >= minVisibility;
+            bool hasRH = frame.GetVisibility(PoseLandmark.RightHip) >= minVisibility;
+
+            if ((!hasLS && !hasRS) || (!hasLH && !hasRH))
+                return 1f;
+
+            Vector3 midSh = (hasLS && hasRS)
+                ? (frame.GetLandmark(PoseLandmark.LeftShoulder) + frame.GetLandmark(PoseLandmark.RightShoulder)) * 0.5f
+                : (hasLS ? frame.GetLandmark(PoseLandmark.LeftShoulder) : frame.GetLandmark(PoseLandmark.RightShoulder));
+            Vector3 midHip = (hasLH && hasRH)
+                ? (frame.GetLandmark(PoseLandmark.LeftHip) + frame.GetLandmark(PoseLandmark.RightHip)) * 0.5f
+                : (hasLH ? frame.GetLandmark(PoseLandmark.LeftHip) : frame.GetLandmark(PoseLandmark.RightHip));
+
+            float torsoLen = Vector3.Distance(midSh, midHip);
+            if (torsoLen < 0.08f)
+                return 1f;
+
+            return Mathf.Clamp(torsoLen / 0.52f, 0.55f, 1.35f);
         }
 
         /// <summary>

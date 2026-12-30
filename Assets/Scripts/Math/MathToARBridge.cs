@@ -53,8 +53,10 @@ namespace RehabTrainer.Math
         [SerializeField] private bool showFullscreenWebcamBackground = true;
         [Tooltip("Keep full body (head to feet) visible with letterbox bars instead of filling 100% of the screen.")]
         [SerializeField] private bool fitFullBodyWithoutCropping = false;
-        [Tooltip("Shows a small unobtrusive AI latency/FPS readout during active workouts.")]
+        [Tooltip("Shows a small unobtrusive AI latency/FPS readout during active workouts (Editor / Simulator).")]
         [SerializeField] private bool showBenchmarkReadout = true;
+        [Tooltip("Keep the debug AI readout hidden on standalone Android/iOS builds so the app UI stays clean.")]
+        [SerializeField] private bool hideBenchmarkReadoutOnDevice = true;
 
         private Animator lastSyncedGhostAnimator;
         private bool usingLiveAI;
@@ -214,15 +216,14 @@ namespace RehabTrainer.Math
             bool inWorkoutScreen = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
             bool guideOpen = uiManager != null && uiManager.IsGuideModalOpen;
 
-            // Pause ONNX inference and camera GPU blitting while browsing menus or viewing the '?' 3D Guide Modal
-            // so the UI runs at full 60 FPS without affecting live workout tracking.
+            // Pause ONNX inference and camera GPU blitting in menus / '?' Guide Modal so mobile menus stay silky smooth at 60 FPS
             if (aiPipeline != null)
             {
-                bool pauseAI = !inWorkoutScreen || guideOpen;
-                aiPipeline.IsInferencePaused = pauseAI;
+                bool shouldRunAI = inWorkoutScreen && !guideOpen;
+                aiPipeline.IsInferencePaused = !shouldRunAI;
                 if (aiPipeline.CameraProvider != null)
                 {
-                    aiPipeline.CameraProvider.IsProcessingPaused = pauseAI;
+                    aiPipeline.CameraProvider.IsProcessingPaused = !shouldRunAI;
                 }
             }
 
@@ -941,11 +942,17 @@ namespace RehabTrainer.Math
             if (!showBenchmarkReadout)
                 return;
 
+#if !UNITY_EDITOR
+            if (hideBenchmarkReadoutOnDevice)
+                return;
+#endif
+
             bool inWorkoutScreen = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
             if (!inWorkoutScreen)
                 return;
 
-            float uiScale = Mathf.Clamp(Screen.width / 420f, 1f, 4f);
+            Rect safe = Screen.safeArea;
+            float uiScale = Mathf.Clamp(Mathf.Min(safe.width, safe.height) / 420f, 1f, 3.5f);
             if (benchmarkLabelStyle == null)
             {
                 benchmarkLabelStyle = new GUIStyle(GUI.skin.box)
@@ -955,7 +962,7 @@ namespace RehabTrainer.Math
                     normal = { textColor = Color.white }
                 };
             }
-            benchmarkLabelStyle.fontSize = Mathf.RoundToInt(12f * uiScale);
+            benchmarkLabelStyle.fontSize = Mathf.RoundToInt(11f * uiScale);
 
             string fsmInfo = evaluator != null
                 ? $" | {evaluator.PrimaryJointAngleDeg:F0}° [{evaluator.CurrentFsmState}]"
@@ -977,11 +984,12 @@ namespace RehabTrainer.Math
             }
 
             float margin = 10f * uiScale;
-            float boxW = Mathf.Min(Screen.width - margin * 2f, 320f * uiScale);
-            float boxH = 24f * uiScale;
-            // Place cleanly above the bottom POSTURE MATCH card instead of overlapping SERIE 1/3 or Orizzontale
-            float yPos = Screen.height * 0.785f;
-            Rect rect = new Rect(margin, yPos, boxW, boxH);
+            float boxW = Mathf.Min(safe.width - margin * 2f, 275f * uiScale);
+            float boxH = 22f * uiScale;
+            float safeBottomGuiY = Screen.height - safe.yMin;
+            float bottomOffsetRatio = safe.width > safe.height ? 0.22f : 0.165f;
+            float guiY = Mathf.Max(Screen.height - safe.yMax + margin, safeBottomGuiY - safe.height * bottomOffsetRatio - boxH);
+            Rect rect = new Rect(safe.xMin + margin, guiY, boxW, boxH);
             GUI.Box(rect, text, benchmarkLabelStyle);
 #endif
         }

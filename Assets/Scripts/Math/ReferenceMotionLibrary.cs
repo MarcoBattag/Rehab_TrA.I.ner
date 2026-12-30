@@ -406,9 +406,19 @@ namespace RehabTrainer.Math
 
                 Vector3 deltaLocal = refLocal - userLocal;
 
-                // Down-weight horizontal depth noise slightly so oblique/profile monocular depth jitter does not penalize good form
-                Vector3 weightedDelta = new Vector3(deltaLocal.x * 0.85f, deltaLocal.y, deltaLocal.z * DepthErrorWeight);
-                float distMm = weightedDelta.magnitude * 1000f;
+                // Transform delta back into camera-aligned space BEFORE attenuating monocular depth (camera Z),
+                // so depth uncertainty is always down-weighted along the real camera axis across 0°, 45°, and 90° views.
+                float unrotX = deltaLocal.x * cosYaw - deltaLocal.z * sinYaw;
+                float unrotZ = deltaLocal.x * sinYaw + deltaLocal.z * cosYaw;
+                Vector3 cameraSpaceDelta = (bodyRight * unrotX)
+                                         + (bodyUp * deltaLocal.y)
+                                         + (bodyForward * unrotZ);
+
+                Vector3 weightedCameraDelta = new Vector3(
+                    cameraSpaceDelta.x,
+                    cameraSpaceDelta.y,
+                    cameraSpaceDelta.z * DepthErrorWeight);
+                float distMm = weightedCameraDelta.magnitude * 1000f;
 
                 float w = userVis * userVis;
                 weightedSumMm += w * distMm;
@@ -419,12 +429,7 @@ namespace RehabTrainer.Math
                     worstJointDeviationMm = distMm;
                     worstJoint = joint;
 
-                    // Rotate correction delta back into user body frame, then world space
-                    float unrotX = deltaLocal.x * cosYaw - deltaLocal.z * sinYaw;
-                    float unrotZ = deltaLocal.x * sinYaw + deltaLocal.z * cosYaw;
-                    Vector3 worldDelta = (bodyRight * -unrotX)
-                                       + (bodyUp * -deltaLocal.y)
-                                       + (bodyForward * (-unrotZ * DepthErrorWeight));
+                    Vector3 worldDelta = -weightedCameraDelta;
                     worstWorldCorrectionDir = worldDelta.sqrMagnitude > 1e-8f ? worldDelta.normalized : Vector3.zero;
                 }
             }

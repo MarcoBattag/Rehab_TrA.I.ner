@@ -25,8 +25,12 @@ namespace RehabTrainer.AI
         [SerializeField] private bool preferGpu = true;
         [Tooltip("Track person ROI across frames to avoid running Stage 1 detector every single frame.")]
         [SerializeField] private bool useRoiTracking = true;
-        [Tooltip("Safety interval (frames) to refresh Stage 1 detector even while tracking (0 = never force).")]
-        [SerializeField, Range(0, 300)] private int redetectIntervalFrames = 90;
+        [Tooltip("Safety interval (frames) to refresh Stage 1 detector even while tracking (0 = only redetect when pose is lost).")]
+        [SerializeField, Range(0, 300)] private int redetectIntervalFrames = 0;
+        [Tooltip("Use non-blocking GPU ReadbackRequest() so camera & UI stay smooth at 60 FPS on mobile devices.")]
+        [SerializeField] private bool useAsyncGpuReadback = true;
+        [Tooltip("Maximum AI inference rate (Hz) on Android/iOS builds so GPU stays cool and UI stays responsive (0 = unlimited).")]
+        [SerializeField, Range(0f, 60f)] private float mobileMaxAiFps = 22f;
         [SerializeField, Range(0.1f, 0.95f)] private float detectionThreshold = 0.50f;
         [SerializeField, Range(0.1f, 0.95f)] private float posePresenceThreshold = 0.50f;
 
@@ -80,6 +84,10 @@ namespace RehabTrainer.AI
         private float _smoothedFps = 30f;
         private float _smoothedInferenceMs;
         private float _spatialJitterMm;
+        private float _lastAiScheduleTime;
+
+        /// <summary>When true (e.g. inside menus or '?' guide modal), pauses ONNX inference to keep UI at 60 FPS and save battery.</summary>
+        public bool IsInferencePaused { get; set; }
 
         /// <summary>Latest PoseFrame emitted by the AI pipeline.</summary>
         public PoseFrame LatestPoseFrame { get; private set; }
@@ -137,9 +145,6 @@ namespace RehabTrainer.AI
         public bool ActiveBackendIsGpu => _estimator != null && _estimator.UsedGpu;
         public bool IsEstimatorInitialized => _estimator != null && _estimator.IsInitialized;
 
-        /// <summary>When true (e.g. inside menus or '?' guide modal), pauses ONNX inference to keep UI at 60 FPS and save battery.</summary>
-        public bool IsInferencePaused { get; set; }
-
         private void Awake()
         {
             _cameraProvider = GetComponent<CameraFrameProvider>();
@@ -182,36 +187,95 @@ namespace RehabTrainer.AI
             _filter.Beta = filterBeta;
             _filter.DerivativeCutoff = filterDerivativeCutoff;
 
-            if (!_cameraProvider.TryConsumeNewFrame(out RenderTexture squareFrame))
-                return;
-
             bool detected;
             float inferenceMs;
-            try
+
+            if (useAsyncGpuReadback)
             {
-                detected = _estimator.Estimate(
-                    squareFrame,
-                    out inferenceMs,
-                    _rawHipLandmarks,
-                    _visibilityBuffer,
-                    detectionThreshold,
-                    posePresenceThreshold,
-                    useRoiTracking,
-                    redetectIntervalFrames,
-                    compensateRoiRotation: true);
+                RenderTexture freshFrame = null;
+                if (!_estimator.IsAsyncBusy)
+                {
+                    bool allowScheduleNow = true;
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+                    if (mobileMaxAiFps > 0.1f && (Time.unscaledTime - _lastAiScheduleTime) < (1f / mobileMaxAiFps))
+                    {
+                        allowScheduleNow = false;
+                    }
+#endif
+                    if (allowScheduleNow && _cameraProvider.TryConsumeNewFrame(out RenderTexture sq))
+                    {
+                        freshFrame = sq;
+                        _lastAiScheduleTime = Time.unscaledTime;
+                    }
+                }
+
+                bool hasResult;
+                try
+                {
+                    int effectiveRedetect = redetectIntervalFrames;
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+                    effectiveRedetect = 0; // On mobile, avoid periodic Stage-1 stalls while ROI tracking is healthy
+#endif
+                    hasResult = _estimator.TryStepAsync(
+                        freshFrame,
+                        out detected,
+                        out inferenceMs,
+                        _rawHipLandmarks,
+                        _visibilityBuffer,
+                        detectionThreshold,
+                        posePresenceThreshold,
+                        useRoiTracking,
+                        effectiveRedetect,
+                        compensateRoiRotation: true);
+                }
+                catch (Exception ex)
+                {
+                    if (_estimator != null && _estimator.UsedGpu)
+                    {
+                        Debug.LogWarning($"[PosePipelineController] Runtime GPU inference failed on device ({ex.Message}); switching automatically to CPU backend.");
+                        SetPreferGpu(false);
+                    }
+                    else
+                    {
+                        Debug.LogError($"[PosePipelineController] Pose estimation error: {ex.Message}");
+                    }
+                    return;
+                }
+
+                if (!hasResult)
+                    return;
             }
-            catch (Exception ex)
+            else
             {
-                if (_estimator != null && _estimator.UsedGpu)
+                if (!_cameraProvider.TryConsumeNewFrame(out RenderTexture squareFrame))
+                    return;
+
+                try
                 {
-                    Debug.LogWarning($"[PosePipelineController] Runtime GPU inference failed on device ({ex.Message}); switching automatically to CPU backend.");
-                    SetPreferGpu(false);
+                    detected = _estimator.Estimate(
+                        squareFrame,
+                        out inferenceMs,
+                        _rawHipLandmarks,
+                        _visibilityBuffer,
+                        detectionThreshold,
+                        posePresenceThreshold,
+                        useRoiTracking,
+                        redetectIntervalFrames,
+                        compensateRoiRotation: true);
                 }
-                else
+                catch (Exception ex)
                 {
-                    Debug.LogError($"[PosePipelineController] Pose estimation error: {ex.Message}");
+                    if (_estimator != null && _estimator.UsedGpu)
+                    {
+                        Debug.LogWarning($"[PosePipelineController] Runtime GPU inference failed on device ({ex.Message}); switching automatically to CPU backend.");
+                        SetPreferGpu(false);
+                    }
+                    else
+                    {
+                        Debug.LogError($"[PosePipelineController] Pose estimation error: {ex.Message}");
+                    }
+                    return;
                 }
-                return;
             }
 
             _smoothedInferenceMs = _smoothedInferenceMs <= 0.01f

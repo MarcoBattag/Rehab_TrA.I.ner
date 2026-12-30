@@ -14,6 +14,7 @@ namespace RehabTrainer.AR_UI
     {
         [Header("Tracking & Smoothing")]
         [SerializeField, Range(0.2f, 0.8f)] private float minVisibility = 0.45f;
+        [SerializeField, Range(0.2f, 2.0f)] private float lostTrackingHideDelay = 0.50f;
         [SerializeField, Range(2f, 30f)] private float positionSmoothSpeed = 16f;
         [SerializeField, Range(2f, 30f)] private float rotationSmoothSpeed = 16f;
         [SerializeField, Range(0.4f, 2.2f)] private float scaleMultiplier = 1.0f;
@@ -78,6 +79,10 @@ namespace RehabTrainer.AR_UI
             public bool hasSmoothedState;
             public Vector3 smoothedHipWorldPos;
             public float smoothedScale = 1f;
+            public Vector3 lastStableForward = -Vector3.forward;
+            public bool hasStableForward;
+            public Renderer[] cachedRenderers;
+            public bool hiddenByTrackingLoss;
         }
 
         private readonly Dictionary<Animator, RigSnapshot> _rigs = new Dictionary<Animator, RigSnapshot>();
@@ -85,6 +90,9 @@ namespace RehabTrainer.AR_UI
         private bool _isDriving;
         private bool _hasPendingPose;
         private PoseFrame _latestPose;
+        private float _lastValidPoseTime;
+        private bool _wasLandscapeScreen;
+        private bool _screenOrientationInitialized;
 
         /// <summary>True while this driver is actively mirroring live user poses onto the avatar.</summary>
         public bool IsDriving => _isDriving;
@@ -149,6 +157,7 @@ namespace RehabTrainer.AR_UI
 
             rig.restRootForward = Vector3.forward;
             rig.restRootUp = Vector3.up;
+            rig.cachedRenderers = animator.GetComponentsInChildren<Renderer>(true);
 
             _rigs[animator] = rig;
         }
@@ -158,8 +167,21 @@ namespace RehabTrainer.AR_UI
         /// </summary>
         public void SetLivePose(Animator targetAnimator, in PoseFrame visualPose)
         {
-            if (targetAnimator == null || !visualPose.IsValid)
+            if (targetAnimator == null)
                 return;
+
+            if (!visualPose.IsValid)
+            {
+                if (_isDriving && _activeRig != null && (Time.unscaledTime - _lastValidPoseTime) > lostTrackingHideDelay)
+                {
+                    SetRigRenderersVisible(_activeRig, false);
+                    _activeRig.hasSmoothedState = false;
+                    _activeRig.hasStableForward = false;
+                    _activeRig.smoothedWorldRots.Clear();
+                    _hasPendingPose = false;
+                }
+                return;
+            }
 
             if (!_rigs.TryGetValue(targetAnimator, out RigSnapshot rig))
             {
@@ -173,8 +195,29 @@ namespace RehabTrainer.AR_UI
                 RestoreRig(_activeRig);
             }
 
+            if (rig.hiddenByTrackingLoss)
+            {
+                SetRigRenderersVisible(rig, true);
+            }
+
+            // Reset smoothing immediately on Portrait <-> Landscape switches so the avatar re-locks without dragging from old coords
+            bool isLandscapeNow = Screen.width > Screen.height;
+            if (!_screenOrientationInitialized)
+            {
+                _wasLandscapeScreen = isLandscapeNow;
+                _screenOrientationInitialized = true;
+            }
+            else if (isLandscapeNow != _wasLandscapeScreen)
+            {
+                _wasLandscapeScreen = isLandscapeNow;
+                rig.hasSmoothedState = false;
+                rig.hasStableForward = false;
+                rig.smoothedWorldRots.Clear();
+            }
+
             _activeRig = rig;
             _latestPose = visualPose;
+            _lastValidPoseTime = Time.unscaledTime;
             _hasPendingPose = true;
             _isDriving = true;
         }
@@ -216,10 +259,16 @@ namespace RehabTrainer.AR_UI
             if (rig == null || rig.avatarRoot == null)
                 return;
 
+            if (rig.hiddenByTrackingLoss)
+            {
+                SetRigRenderersVisible(rig, true);
+            }
+
             rig.avatarRoot.localPosition = rig.savedRootLocalPos;
             rig.avatarRoot.localRotation = rig.savedRootLocalRot;
             rig.avatarRoot.localScale = rig.savedRootLocalScale;
             rig.hasSmoothedState = false;
+            rig.hasStableForward = false;
             rig.smoothedWorldRots.Clear();
 
             if (rig.animator != null)
@@ -277,7 +326,11 @@ namespace RehabTrainer.AR_UI
 
             rig.avatarRoot.localScale = rig.savedRootLocalScale * rig.smoothedScale;
 
-            // 3. Orient root / pelvis to match user's torso up and facing direction
+            // 3. Orient root / pelvis to match user's torso up and facing direction.
+            // In side-profile / horizontal floor exercises (Push-Up, Plank, Glute Bridge, Child Pose, Knees to Chest),
+            // Left - Right points along noisy monocular Z depth and would randomly flip the torso 180° upside-down.
+            // When screen-plane lateral span is small, derive the front-of-torso direction from reliable XY anatomical cues
+            // (elbows, wrists, knees, nose relative to the spine), keeping orientation rock-solid across all angles.
             Vector3 torsoUp = torsoVec / userTorsoLen;
             Vector3 lateral = Vector3.zero;
             if (IsVisible(in pose, PoseLandmark.LeftHip) && IsVisible(in pose, PoseLandmark.RightHip))
@@ -285,19 +338,64 @@ namespace RehabTrainer.AR_UI
             if (IsVisible(in pose, PoseLandmark.LeftShoulder) && IsVisible(in pose, PoseLandmark.RightShoulder))
                 lateral += pose.GetLandmark(PoseLandmark.LeftShoulder) - pose.GetLandmark(PoseLandmark.RightShoulder);
 
+            float screenLateralSpan = new Vector2(lateral.x, lateral.y).magnitude;
+            bool hasReliableLateral = screenLateralSpan >= userTorsoLen * 0.30f;
+
             Vector3 bodyForward;
-            if (lateral.sqrMagnitude > 1e-5f)
+            if (hasReliableLateral)
             {
-                // In Unity left-handed coords, Cross(torsoUp, Left - Right) points out the front of the chest
+                // Frontal / 3/4 view: Cross(torsoUp, Left - Right) is clean and stable
                 bodyForward = Vector3.Cross(torsoUp, lateral).normalized;
             }
             else
             {
-                bodyForward = -Vector3.forward;
+                // Side-profile / horizontal floor view: infer chest-facing direction from reliable screen-plane limbs/head
+                Vector3 spineMid = (userMidHip + userMidShoulder) * 0.5f;
+                Vector3 cueSum = Vector3.zero;
+                int cueCount = 0;
+
+                AccumulateFrontCue(in pose, PoseLandmark.LeftKnee, spineMid, torsoUp, ref cueSum, ref cueCount);
+                AccumulateFrontCue(in pose, PoseLandmark.RightKnee, spineMid, torsoUp, ref cueSum, ref cueCount);
+                AccumulateFrontCue(in pose, PoseLandmark.LeftElbow, spineMid, torsoUp, ref cueSum, ref cueCount);
+                AccumulateFrontCue(in pose, PoseLandmark.RightElbow, spineMid, torsoUp, ref cueSum, ref cueCount);
+                AccumulateFrontCue(in pose, PoseLandmark.LeftWrist, spineMid, torsoUp, ref cueSum, ref cueCount);
+                AccumulateFrontCue(in pose, PoseLandmark.RightWrist, spineMid, torsoUp, ref cueSum, ref cueCount);
+                AccumulateFrontCue(in pose, PoseLandmark.Nose, userMidShoulder, torsoUp, ref cueSum, ref cueCount);
+
+                if (cueCount > 0 && cueSum.sqrMagnitude > 1e-5f)
+                {
+                    bodyForward = cueSum.normalized;
+                }
+                else if (rig.hasStableForward)
+                {
+                    Vector3 projPrev = Vector3.ProjectOnPlane(rig.lastStableForward, torsoUp);
+                    bodyForward = projPrev.sqrMagnitude > 1e-5f ? projPrev.normalized : -Vector3.forward;
+                }
+                else
+                {
+                    Vector3 fallbackFwd = Vector3.ProjectOnPlane(-Vector3.forward, torsoUp);
+                    bodyForward = fallbackFwd.sqrMagnitude > 1e-5f ? fallbackFwd.normalized : Vector3.down;
+                }
             }
 
             if (bodyForward.sqrMagnitude < 1e-5f)
                 bodyForward = -Vector3.forward;
+
+            // Smooth forward vector with continuity to prevent sudden 180° flips
+            if (rig.hasStableForward)
+            {
+                Vector3 projPrev = Vector3.ProjectOnPlane(rig.lastStableForward, torsoUp);
+                if (projPrev.sqrMagnitude > 1e-5f)
+                {
+                    projPrev.Normalize();
+                    // Dampen abrupt opposite flips when lateral span is borderline
+                    float fwdBlend = (!hasReliableLateral && Vector3.Dot(projPrev, bodyForward) < -0.5f) ? rotT * 0.25f : rotT;
+                    Vector3 blended = Vector3.Slerp(projPrev, bodyForward, fwdBlend);
+                    bodyForward = blended.sqrMagnitude > 1e-5f ? blended.normalized : bodyForward;
+                }
+            }
+            rig.lastStableForward = bodyForward;
+            rig.hasStableForward = true;
 
             Quaternion targetRootWorldRot = Quaternion.LookRotation(bodyForward, torsoUp);
             rig.avatarRoot.rotation = SmoothBoneRotation(rig, HumanBodyBones.Hips, targetRootWorldRot, rotT);
@@ -405,6 +503,44 @@ namespace RehabTrainer.AR_UI
 
             rig.smoothedWorldRots[boneId] = targetWorldRot;
             return targetWorldRot;
+        }
+
+        private void AccumulateFrontCue(
+            in PoseFrame pose,
+            PoseLandmark lm,
+            Vector3 refOrigin,
+            Vector3 torsoUp,
+            ref Vector3 cueSum,
+            ref int cueCount)
+        {
+            if (!IsVisible(in pose, lm))
+                return;
+
+            Vector3 offset = pose.GetLandmark(lm) - refOrigin;
+            // Emphasize reliable XY screen plane over noisy Z depth
+            offset.z *= 0.25f;
+            Vector3 perp = Vector3.ProjectOnPlane(offset, torsoUp);
+            if (perp.sqrMagnitude > 0.0004f)
+            {
+                cueSum += perp;
+                cueCount++;
+            }
+        }
+
+        private static void SetRigRenderersVisible(RigSnapshot rig, bool visible)
+        {
+            if (rig == null)
+                return;
+
+            rig.hiddenByTrackingLoss = !visible;
+            if (rig.cachedRenderers == null)
+                return;
+
+            for (int i = 0; i < rig.cachedRenderers.Length; i++)
+            {
+                if (rig.cachedRenderers[i] != null)
+                    rig.cachedRenderers[i].enabled = visible;
+            }
         }
 
         private bool IsVisible(in PoseFrame pose, PoseLandmark lm)
