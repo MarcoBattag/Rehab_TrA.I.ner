@@ -95,6 +95,9 @@ namespace RehabTrainer.AI
         /// <summary>True when actively reading frames from ARCameraManager.</summary>
         public bool IsUsingARCamera => _activeSource == ActiveSourceKind.ARCamera;
 
+        /// <summary>When true (e.g. inside menus or '?' guide), pauses GPU frame blitting without closing the camera hardware.</summary>
+        public bool IsProcessingPaused { get; set; }
+
         /// <summary>Human-readable description of the active input source.</summary>
         public string ActiveCameraName { get; private set; } = "Initializing...";
 
@@ -174,6 +177,9 @@ namespace RehabTrainer.AI
                 StartSource();
             }
 #endif
+
+            if (IsProcessingPaused)
+                return;
 
             switch (_activeSource)
             {
@@ -666,6 +672,9 @@ namespace RehabTrainer.AI
 
         private void OnARCameraFrameReceived(ARCameraFrameEventArgs args)
         {
+            if (IsProcessingPaused)
+                return;
+
             if (arCameraManager == null || !arCameraManager.TryAcquireLatestCpuImage(out XRCpuImage cpuImage))
                 return;
 

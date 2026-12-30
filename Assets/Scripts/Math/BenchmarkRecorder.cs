@@ -298,6 +298,9 @@ namespace RehabTrainer.Math
 
         private void OnGUI()
         {
+#if !UNITY_EDITOR && (UNITY_ANDROID || UNITY_IOS)
+            return;
+#else
             if (!showControlButton)
                 return;
 
@@ -321,13 +324,14 @@ namespace RehabTrainer.Math
             float margin = 10f * uiScale;
             float btnW = 155f * uiScale;
             float btnH = 24f * uiScale;
-            Rect rect = new Rect(Screen.width - btnW - margin, Screen.height * 0.215f, btnW, btnH);
+            Rect rect = new Rect(Screen.width - btnW - margin, Screen.height * 0.785f, btnW, btnH);
             if (GUI.Button(rect, label, _buttonStyle))
             {
                 ToggleRecording();
             }
 
             GUI.backgroundColor = prevColor;
+#endif
         }
     }
 }

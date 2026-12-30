@@ -198,9 +198,10 @@ namespace RehabTrainer.AR_UI
                 matchPercent = oscillateMatch ? EvaluateOscillatingMatch() : manualMatchPercent;
 
                 _repTimer += stepDelta;
-                if (_repTimer >= repIntervalSeconds)
+                float activeInterval = WorkoutUIManager.IsHoldExercise(_activeExercise) ? 1.0f : repIntervalSeconds;
+                if (_repTimer >= activeInterval)
                 {
-                    _repTimer = 0f;
+                    _repTimer -= activeInterval;
                     if (matchPercent >= 50f)
                         _simulatedReps++;
                 }
@@ -470,6 +471,30 @@ namespace RehabTrainer.AR_UI
                         "Controlla la discesa dell'affondo"
                     };
                     break;
+                case ExerciseType.ChildPose:
+                    messages = new[]
+                    {
+                        "Avvicina i glutei ai talloni",
+                        "Rilassa spalle e schiena verso terra",
+                        "Allunga bene le braccia in avanti"
+                    };
+                    break;
+                case ExerciseType.GluteBridge:
+                    messages = new[]
+                    {
+                        "Solleva il bacino allineando spalle e ginocchia",
+                        "Spingi sui talloni e contrai i glutei",
+                        "Non chiudere le ginocchia verso l'interno"
+                    };
+                    break;
+                case ExerciseType.KneesToChest:
+                    messages = new[]
+                    {
+                        "Avvicina le ginocchia al petto",
+                        "Mantieni la schiena e la testa appoggiate a terra",
+                        "Rilassa le spalle sul tappetino"
+                    };
+                    break;
                 default:
                     messages = new[] { "Correggi la postura" };
                     break;
@@ -489,6 +514,9 @@ namespace RehabTrainer.AR_UI
                 case ExerciseType.KettlebellSwing: return PoseLandmark.RightHip;
                 case ExerciseType.Snatch:          return PoseLandmark.RightShoulder;
                 case ExerciseType.Affondi:         return PoseLandmark.LeftKnee;
+                case ExerciseType.ChildPose:       return PoseLandmark.LeftHip;
+                case ExerciseType.GluteBridge:     return PoseLandmark.LeftHip;
+                case ExerciseType.KneesToChest:    return PoseLandmark.LeftKnee;
                 default:                           return PoseLandmark.LeftKnee;
             }
         }

@@ -211,7 +211,21 @@ namespace RehabTrainer.Math
                 TryActivateLiveAIMode();
             }
 
+            bool inWorkoutScreen = uiManager == null || uiManager.CurrentState == WorkoutUIManager.UIState.Workout;
             bool guideOpen = uiManager != null && uiManager.IsGuideModalOpen;
+
+            // Pause ONNX inference and camera GPU blitting while browsing menus or viewing the '?' 3D Guide Modal
+            // so the UI runs at full 60 FPS without affecting live workout tracking.
+            if (aiPipeline != null)
+            {
+                bool pauseAI = !inWorkoutScreen || guideOpen;
+                aiPipeline.IsInferencePaused = pauseAI;
+                if (aiPipeline.CameraProvider != null)
+                {
+                    aiPipeline.CameraProvider.IsProcessingPaused = pauseAI;
+                }
+            }
+
             if (skeletonVisualizer != null)
             {
                 skeletonVisualizer.SetGuideModalSuppressed(guideOpen);
@@ -921,6 +935,9 @@ namespace RehabTrainer.Math
 
         private void OnGUI()
         {
+#if !UNITY_EDITOR && (UNITY_ANDROID || UNITY_IOS)
+            return;
+#else
             if (!showBenchmarkReadout)
                 return;
 
@@ -962,8 +979,11 @@ namespace RehabTrainer.Math
             float margin = 10f * uiScale;
             float boxW = Mathf.Min(Screen.width - margin * 2f, 320f * uiScale);
             float boxH = 24f * uiScale;
-            Rect rect = new Rect(margin, Screen.height * 0.215f, boxW, boxH);
+            // Place cleanly above the bottom POSTURE MATCH card instead of overlapping SERIE 1/3 or Orizzontale
+            float yPos = Screen.height * 0.785f;
+            Rect rect = new Rect(margin, yPos, boxW, boxH);
             GUI.Box(rect, text, benchmarkLabelStyle);
+#endif
         }
     }
 }

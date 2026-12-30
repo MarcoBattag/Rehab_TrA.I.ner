@@ -133,12 +133,27 @@ namespace RehabTrainer.AR_UI
                 return;
 
             Vector3 dir = feedback.correctionDir.normalized;
+
+            // Attenuate camera-axis depth component so the arrow always points legibly in the screen plane (never just a head-on dot)
+            Camera cam = Camera.main;
+            if (cam != null)
+            {
+                Vector3 camFwd = cam.transform.forward;
+                float depthComponent = Vector3.Dot(dir, camFwd);
+                Vector3 screenPlaneDir = dir - camFwd * depthComponent;
+                Vector3 flattened = screenPlaneDir + camFwd * (depthComponent * 0.22f);
+                if (flattened.sqrMagnitude > 0.0001f)
+                    dir = flattened.normalized;
+            }
+
             _targetDirection = dir;
             // Offset slightly toward the main camera so the arrow stays clearly visible in front of both the green avatar and skeleton
-            Camera cam = Camera.main;
             Vector3 cameraPull = cam != null ? -cam.transform.forward * 0.14f : Vector3.zero;
             _targetPosition = feedback.errorWorldPos + cameraPull;
-            _targetRotation = Quaternion.LookRotation(dir, Vector3.up);
+
+            // Safe up vector when pointing nearly straight up/down (prevents LookRotation gimbal snap)
+            Vector3 safeUp = Mathf.Abs(Vector3.Dot(dir, Vector3.up)) > 0.95f ? Vector3.right : Vector3.up;
+            _targetRotation = Quaternion.LookRotation(dir, safeUp);
 
             if (!_isActive && _arrowInstance != null)
             {
@@ -180,6 +195,10 @@ namespace RehabTrainer.AR_UI
                 color = arrowColor,
                 renderQueue = 3100
             };
+            if (_arrowMaterial.HasProperty("_BaseColor"))
+                _arrowMaterial.SetColor("_BaseColor", arrowColor);
+            if (_arrowMaterial.HasProperty("_Color"))
+                _arrowMaterial.SetColor("_Color", arrowColor);
 
             _arrowInstance = new GameObject("CorrectionArrow_Procedural");
             _arrowInstance.transform.SetParent(transform, false);

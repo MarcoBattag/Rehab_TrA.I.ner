@@ -86,6 +86,7 @@ namespace RehabTrainer.Math
         private float calibratedStandingThighRatio;
         private float calibratedStandingBodyY;
         private bool hasCalibratedStandingBodyY;
+        private float lastEvaluateTime = -1f;
         private const float RejectedNoticeDurationSec = 1.8f;
 
         private void Awake()
@@ -195,6 +196,7 @@ namespace RehabTrainer.Math
             calibratedStandingThighRatio = 0f;
             calibratedStandingBodyY = 0f;
             hasCalibratedStandingBodyY = false;
+            lastEvaluateTime = -1f;
             currentFsmState = repCounter != null ? repCounter.CurrentState : RepState.Start;
             lastRepAverageMatch = 100f;
             currentFeedback = ExerciseFeedback.Default(activeExercise);
@@ -222,14 +224,22 @@ namespace RehabTrainer.Math
                 ApplyExerciseSettings(ResolveSettings(activeExercise));
             }
 
+            // Compute actual elapsed wall-clock time since the previous evaluated AI/video frame
+            // so isometric hold seconds always advance at true 1.0 real second per second regardless of AI/webcam FPS.
+            float now = Time.time;
+            float evalDeltaTime = (lastEvaluateTime >= 0f && (now - lastEvaluateTime) > 0f && (now - lastEvaluateTime) <= 0.5f)
+                ? (now - lastEvaluateTime)
+                : Time.deltaTime;
+            lastEvaluateTime = now;
+
             if (rejectedNoticeTimer > 0f)
             {
-                rejectedNoticeTimer = Mathf.Max(0f, rejectedNoticeTimer - Time.deltaTime);
+                rejectedNoticeTimer = Mathf.Max(0f, rejectedNoticeTimer - evalDeltaTime);
             }
 
             if (shallowRepNoticeTimer > 0f)
             {
-                shallowRepNoticeTimer = Mathf.Max(0f, shallowRepNoticeTimer - Time.deltaTime);
+                shallowRepNoticeTimer = Mathf.Max(0f, shallowRepNoticeTimer - evalDeltaTime);
             }
 
             if (!userFrame.IsValid)
@@ -604,9 +614,9 @@ namespace RehabTrainer.Math
             float spatialJitterMm = jitterTracker.Update(in userFrame, minLandmarkVisibility);
 
             // 6. Advance RepCounterFSM using bilateral primary joint angle (paused while in wrong body orientation)
-            if (hasPrimaryAngle && !hasOrientationViolation)
+            if ((hasPrimaryAngle || activeSettings.IsHoldExercise) && !hasOrientationViolation)
             {
-                repCounter.Update(primaryJointAngleDeg, matchPercent, Time.deltaTime);
+                repCounter.Update(primaryJointAngleDeg, matchPercent, evalDeltaTime);
                 currentFsmState = repCounter.CurrentState;
                 lastRepAverageMatch = repCounter.LastRepAverageMatch;
 

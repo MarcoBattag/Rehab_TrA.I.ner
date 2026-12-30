@@ -430,6 +430,7 @@ namespace RehabTrainer.AR_UI
             LoadSessionHistory();
             LoadSavedCircuits();
             EnsureAffondiUIButtons();
+            FixCircuitStepChipsLayout();
             EnsureExtraSummaryAndExitUI();
             ApplySafeAreaToAllPanels();
             SetupAndroidBackInputAction();
@@ -589,6 +590,88 @@ namespace RehabTrainer.AR_UI
                 {
                     int insertIdx = Mathf.Max(0, resultsExerciseDropdown.options.Count - 1);
                     resultsExerciseDropdown.options.Insert(insertIdx, new TMP_Dropdown.OptionData(displayName));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Refits the "Crea Circuito" exercise chips grid into a clean masked ScrollRect sized for 10+ exercises
+        /// and shifts the reps/seconds stepper cleanly below it so chips never overlap the "- 10 +" controls.
+        /// </summary>
+        private void FixCircuitStepChipsLayout()
+        {
+            if (circuitStepPanel == null)
+                return;
+
+            Transform cardTr = circuitStepPanel.transform.Find("CircuitStepCard")
+                            ?? circuitStepPanel.transform.Find("SafeAreaContainer/CircuitStepCard");
+            if (cardTr == null)
+                return;
+
+            Transform gridTr = cardTr.Find("CircuitChipsGrid");
+            if (gridTr != null && cardTr.Find("CircuitChipsScrollView") == null)
+            {
+                GameObject scrollGo = new GameObject("CircuitChipsScrollView", typeof(RectTransform), typeof(ScrollRect));
+                scrollGo.transform.SetParent(cardTr, false);
+                scrollGo.transform.SetSiblingIndex(gridTr.GetSiblingIndex());
+
+                RectTransform scrollRt = scrollGo.GetComponent<RectTransform>();
+                scrollRt.anchorMin = new Vector2(0.5f, 1f);
+                scrollRt.anchorMax = new Vector2(0.5f, 1f);
+                scrollRt.pivot = new Vector2(0.5f, 1f);
+                scrollRt.anchoredPosition = new Vector2(0f, -198f);
+                scrollRt.sizeDelta = new Vector2(840f, 456f);
+
+                GameObject viewportGo = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D));
+                viewportGo.transform.SetParent(scrollGo.transform, false);
+                RectTransform vpRt = viewportGo.GetComponent<RectTransform>();
+                vpRt.anchorMin = Vector2.zero;
+                vpRt.anchorMax = Vector2.one;
+                vpRt.offsetMin = Vector2.zero;
+                vpRt.offsetMax = Vector2.zero;
+
+                gridTr.SetParent(viewportGo.transform, false);
+                RectTransform gridRt = gridTr.GetComponent<RectTransform>();
+                if (gridRt != null)
+                {
+                    gridRt.anchorMin = new Vector2(0f, 1f);
+                    gridRt.anchorMax = new Vector2(1f, 1f);
+                    gridRt.pivot = new Vector2(0.5f, 1f);
+                    gridRt.anchoredPosition = Vector2.zero;
+                    gridRt.sizeDelta = Vector2.zero;
+                }
+
+                GridLayoutGroup glg = gridTr.GetComponent<GridLayoutGroup>();
+                if (glg != null)
+                {
+                    glg.cellSize = new Vector2(395f, 76f);
+                    glg.spacing = new Vector2(24f, 14f);
+                    glg.padding = new RectOffset(0, 0, 4, 8);
+                    glg.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+                    glg.constraintCount = 2;
+                    glg.childAlignment = TextAnchor.UpperCenter;
+                }
+
+                ContentSizeFitter csf = gridTr.GetComponent<ContentSizeFitter>() ?? gridTr.gameObject.AddComponent<ContentSizeFitter>();
+                csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+                csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+                ScrollRect sr = scrollGo.GetComponent<ScrollRect>();
+                sr.viewport = vpRt;
+                sr.content = gridRt;
+                sr.horizontal = false;
+                sr.vertical = true;
+                sr.movementType = ScrollRect.MovementType.Elastic;
+                sr.scrollSensitivity = 35f;
+            }
+
+            Transform stepperTr = cardTr.Find("StepRepsHolder");
+            if (stepperTr != null)
+            {
+                RectTransform stepperRt = stepperTr.GetComponent<RectTransform>();
+                if (stepperRt != null)
+                {
+                    stepperRt.anchoredPosition = new Vector2(0f, -682f);
                 }
             }
         }
@@ -1434,28 +1517,64 @@ namespace RehabTrainer.AR_UI
             if (setupRepsValueText != null)
             {
                 setupRepsValueText.text = isHold ? $"{TargetRepsPerSet}s" : TargetRepsPerSet.ToString();
+                UpdateStepperRowHeader(setupRepsValueText, isHold ? "Secondi in hold per serie" : "Ripetizioni per serie");
+            }
 
-                // Update row title ("Secondi per serie" vs "Ripetizioni per serie") if present in parent row
-                Transform rowParent = setupRepsValueText.transform.parent;
-                if (rowParent != null)
+            if (exerciseSetupPanel != null)
+            {
+                TMP_Text[] setupTexts = exerciseSetupPanel.GetComponentsInChildren<TMP_Text>(true);
+                for (int i = 0; i < setupTexts.Length; i++)
                 {
-                    TMP_Text[] rowTexts = rowParent.GetComponentsInChildren<TMP_Text>(true);
-                    for (int i = 0; i < rowTexts.Length; i++)
+                    if (setupTexts[i] != null && setupTexts[i].gameObject.name == "SetupHintText")
                     {
-                        if (rowTexts[i] == setupRepsValueText)
-                            continue;
-                        string t = rowTexts[i].text ?? string.Empty;
-                        if (t.IndexOf("Ripetizioni", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            t.IndexOf("Secondi", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            rowTexts[i].text = isHold ? "Secondi per serie" : "Ripetizioni per serie";
-                            break;
-                        }
+                        setupTexts[i].text = isHold
+                            ? "Personalizza secondi in hold, serie e recupero"
+                            : "Personalizza ripetizioni, serie e recupero";
+                        break;
                     }
                 }
             }
+
             if (setupSetsValueText != null) setupSetsValueText.text = TargetSets.ToString();
             if (setupRestValueText != null) setupRestValueText.text = $"{RestDurationSeconds}s";
+        }
+
+        private static void UpdateStepperRowHeader(TMP_Text valueText, string headerText)
+        {
+            if (valueText == null)
+                return;
+
+            // In BuildTestUI.CreateStepperRow: Row -> { "Label", "Controls" -> { MinusBtn, ValueText, PlusBtn } }
+            Transform controlsTr = valueText.transform.parent;
+            Transform rowTr = controlsTr != null ? controlsTr.parent : null;
+            Transform searchRoot = rowTr != null ? rowTr : controlsTr;
+            if (searchRoot == null)
+                return;
+
+            Transform directLabel = searchRoot.Find("Label");
+            if (directLabel != null)
+            {
+                TMP_Text lbl = directLabel.GetComponent<TMP_Text>();
+                if (lbl != null)
+                {
+                    lbl.text = headerText;
+                    return;
+                }
+            }
+
+            TMP_Text[] rowTexts = searchRoot.GetComponentsInChildren<TMP_Text>(true);
+            for (int i = 0; i < rowTexts.Length; i++)
+            {
+                if (rowTexts[i] == valueText)
+                    continue;
+                string t = rowTexts[i].text ?? string.Empty;
+                if (t.IndexOf("Ripetizioni", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    t.IndexOf("Secondi", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    rowTexts[i].text = headerText;
+                    return;
+                }
+            }
         }
 
         #endregion
@@ -1464,13 +1583,28 @@ namespace RehabTrainer.AR_UI
 
         private void SelectDraftCircuitExercise(ExerciseType exercise)
         {
+            bool wasHold = IsHoldExercise(_draftCircuitExercise);
+            bool nowHold = IsHoldExercise(exercise);
             _draftCircuitExercise = exercise;
+
+            if (nowHold && (!wasHold || _draftCircuitReps < 15))
+                _draftCircuitReps = 30;
+            else if (!nowHold && (wasHold || _draftCircuitReps > 20))
+                _draftCircuitReps = 10;
+
             RefreshCircuitStepUI();
         }
 
         private void AdjustDraftCircuitReps(int delta)
         {
-            _draftCircuitReps = Mathf.Clamp(_draftCircuitReps + delta, 1, 50);
+            if (IsHoldExercise(_draftCircuitExercise))
+            {
+                _draftCircuitReps = Mathf.Clamp(_draftCircuitReps + delta * 5, 5, 180);
+            }
+            else
+            {
+                _draftCircuitReps = Mathf.Clamp(_draftCircuitReps + delta, 1, 50);
+            }
             RefreshCircuitStepUI();
         }
 
@@ -1484,7 +1618,13 @@ namespace RehabTrainer.AR_UI
 
             // Advance draft to the next exercise in the enum for convenience
             int nextIndex = ((int)_draftCircuitExercise + 1) % Enum.GetValues(typeof(ExerciseType)).Length;
-            _draftCircuitExercise = (ExerciseType)nextIndex;
+            ExerciseType nextEx = (ExerciseType)nextIndex;
+            bool nextHold = IsHoldExercise(nextEx);
+            if (nextHold && _draftCircuitReps < 15)
+                _draftCircuitReps = 30;
+            else if (!nextHold && _draftCircuitReps > 20)
+                _draftCircuitReps = 10;
+            _draftCircuitExercise = nextEx;
 
             RefreshCircuitStepUI();
             if (animationFX != null && circuitStepPanel != null)
@@ -1575,14 +1715,20 @@ namespace RehabTrainer.AR_UI
                 }
             }
 
+            bool isDraftHold = IsHoldExercise(_draftCircuitExercise);
             if (circuitStepRepsValueText != null)
-                circuitStepRepsValueText.text = _draftCircuitReps.ToString();
+            {
+                circuitStepRepsValueText.text = isDraftHold ? $"{_draftCircuitReps}s" : _draftCircuitReps.ToString();
+                UpdateStepperRowHeader(circuitStepRepsValueText, isDraftHold ? "Secondi in hold" : "Ripetizioni");
+            }
 
             if (circuitAddedListText != null)
             {
                 if (_circuitItems.Count == 0)
                 {
-                    circuitAddedListText.text = "Scegli il 1° esercizio e le sue ripetizioni.";
+                    circuitAddedListText.text = isDraftHold
+                        ? "Scegli il 1° esercizio e i secondi in hold."
+                        : "Scegli il 1° esercizio e le sue ripetizioni.";
                 }
                 else
                 {
@@ -1590,7 +1736,10 @@ namespace RehabTrainer.AR_UI
                     for (int i = 0; i < _circuitItems.Count; i++)
                     {
                         if (i > 0) sb.Append(" → ");
-                        sb.Append($"{GetExerciseDisplayName(_circuitItems[i].exercise)} ({_circuitItems[i].reps})");
+                        string amountStr = IsHoldExercise(_circuitItems[i].exercise)
+                            ? $"{_circuitItems[i].reps}s"
+                            : _circuitItems[i].reps.ToString();
+                        sb.Append($"{GetExerciseDisplayName(_circuitItems[i].exercise)} ({amountStr})");
                     }
                     circuitAddedListText.text = sb.ToString();
                 }
@@ -1611,7 +1760,10 @@ namespace RehabTrainer.AR_UI
                 for (int i = 0; i < _circuitItems.Count; i++)
                 {
                     if (i > 0) sb.Append(" → ");
-                    sb.Append($"{GetExerciseDisplayName(_circuitItems[i].exercise)} ×{_circuitItems[i].reps}");
+                    string unitStr = IsHoldExercise(_circuitItems[i].exercise)
+                        ? $"{_circuitItems[i].reps}s"
+                        : $"×{_circuitItems[i].reps}";
+                    sb.Append($"{GetExerciseDisplayName(_circuitItems[i].exercise)} {unitStr}");
                 }
                 circuitConfigSummaryText.text = sb.ToString();
             }
@@ -1726,7 +1878,10 @@ namespace RehabTrainer.AR_UI
                     for (int k = 0; k < circuit.items.Count; k++)
                     {
                         if (k > 0) sb.Append(" → ");
-                        sb.Append($"{GetExerciseDisplayName(circuit.items[k].exercise)} ×{circuit.items[k].reps}");
+                        string unitStr = IsHoldExercise(circuit.items[k].exercise)
+                            ? $"{circuit.items[k].reps}s"
+                            : $"×{circuit.items[k].reps}";
+                        sb.Append($"{GetExerciseDisplayName(circuit.items[k].exercise)} {unitStr}");
                     }
                     seqTxt.text = sb.ToString();
                 }
@@ -2522,7 +2677,14 @@ namespace RehabTrainer.AR_UI
             if (summaryRepsText != null)
             {
                 string unit = _isCircuitMode ? "esercizi" : "serie";
-                summaryRepsText.text = $"Ripetizioni: {record.reps}  ({record.completedSets}/{record.totalSets} {unit})";
+                if (!_isCircuitMode && IsHoldExercise(CurrentExercise))
+                {
+                    summaryRepsText.text = $"Secondi in hold: {record.reps}s  ({record.completedSets}/{record.totalSets} {unit})";
+                }
+                else
+                {
+                    summaryRepsText.text = $"Ripetizioni: {record.reps}  ({record.completedSets}/{record.totalSets} {unit})";
+                }
             }
 
             if (summaryDurationText != null)
@@ -2746,7 +2908,10 @@ namespace RehabTrainer.AR_UI
                 {
                     string setsInfo = rec.totalSets > 0 ? $"  •  Serie: {rec.completedSets}/{rec.totalSets}" : string.Empty;
                     string painInfo = rec.painScore >= 0 ? $"  •  VAS: {rec.painScore}/10" : string.Empty;
-                    statsTxt.text = $"Reps: {rec.reps}{setsInfo}  •  {FormatDuration(rec.durationSeconds)}{painInfo}";
+                    string metricPrefix = IsHoldRecordName(rec.exerciseName)
+                        ? $"Hold: {rec.reps}s"
+                        : $"Reps: {rec.reps}";
+                    statsTxt.text = $"{metricPrefix}{setsInfo}  •  {FormatDuration(rec.durationSeconds)}{painInfo}";
                 }
 
                 if (matchTxt != null)
@@ -2755,6 +2920,17 @@ namespace RehabTrainer.AR_UI
                     matchTxt.color = EvaluateMatchColor(rec.avgMatchPercent);
                 }
             }
+        }
+
+        private static bool IsHoldRecordName(string exerciseName)
+        {
+            if (string.IsNullOrEmpty(exerciseName)) return false;
+            foreach (ExerciseType ex in Enum.GetValues(typeof(ExerciseType)))
+            {
+                if (IsHoldExercise(ex) && string.Equals(exerciseName, GetExerciseDisplayName(ex), StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         private static bool IsCircuitRecordName(string exerciseName)

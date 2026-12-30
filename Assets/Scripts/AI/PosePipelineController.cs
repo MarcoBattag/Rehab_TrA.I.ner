@@ -137,6 +137,9 @@ namespace RehabTrainer.AI
         public bool ActiveBackendIsGpu => _estimator != null && _estimator.UsedGpu;
         public bool IsEstimatorInitialized => _estimator != null && _estimator.IsInitialized;
 
+        /// <summary>When true (e.g. inside menus or '?' guide modal), pauses ONNX inference to keep UI at 60 FPS and save battery.</summary>
+        public bool IsInferencePaused { get; set; }
+
         private void Awake()
         {
             _cameraProvider = GetComponent<CameraFrameProvider>();
@@ -171,7 +174,7 @@ namespace RehabTrainer.AI
                 _smoothedFps = Mathf.Lerp(_smoothedFps, instantFps, 0.1f);
             }
 
-            if (_estimator == null || !_estimator.IsInitialized || _cameraProvider == null)
+            if (IsInferencePaused || _estimator == null || !_estimator.IsInitialized || _cameraProvider == null)
                 return;
 
             // Keep filter hyperparameters live-tunable from Inspector
