@@ -57,6 +57,8 @@ namespace RehabTrainer.Math
         [SerializeField] private bool showBenchmarkReadout = true;
         [Tooltip("Keep the debug AI readout hidden on standalone Android/iOS builds so the app UI stays clean.")]
         [SerializeField] private bool hideBenchmarkReadoutOnDevice = true;
+        [Tooltip("Serialized URP Unlit shader reference so standalone mobile builds never strip the webcam background shader.")]
+        [SerializeField] private Shader webcamUnlitShader;
 
         private Animator lastSyncedGhostAnimator;
         private bool usingLiveAI;
@@ -396,6 +398,32 @@ namespace RehabTrainer.Math
             HandleIncomingPose(userPose);
         }
 
+#if UNITY_EDITOR
+        private void Reset()
+        {
+            if (webcamUnlitShader == null)
+                webcamUnlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+        }
+
+        private void OnValidate()
+        {
+            if (webcamUnlitShader == null)
+                webcamUnlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+        }
+#endif
+
+        private Shader ResolveWebcamUnlitShader()
+        {
+            if (webcamUnlitShader != null) return webcamUnlitShader;
+            Shader s = Shader.Find("Universal Render Pipeline/Unlit");
+            if (s != null) return s;
+            s = Shader.Find("Unlit/Texture");
+            if (s != null) return s;
+            s = Shader.Find("Sprites/Default");
+            if (s != null) return s;
+            return Shader.Find("UI/Default");
+        }
+
         private void EnsureFullscreenWebcamBackground()
         {
             if (webcamBgQuadObj != null && webcamBgMaterial != null)
@@ -423,10 +451,7 @@ namespace RehabTrainer.Math
                 webcamBgQuadObj.transform.localRotation = Quaternion.identity;
             }
 
-            Shader unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
-            if (unlitShader == null) unlitShader = Shader.Find("Unlit/Texture");
-            if (unlitShader == null) unlitShader = Shader.Find("Sprites/Default");
-            if (unlitShader == null) unlitShader = Shader.Find("UI/Default");
+            Shader unlitShader = ResolveWebcamUnlitShader();
 
             if (unlitShader != null)
             {

@@ -17,6 +17,8 @@ namespace RehabTrainer.AR_UI
         [SerializeField] private Color arrowColor = new Color(1.00f, 0.30f, 0.28f, 1f);
         [SerializeField, Min(0.05f)] private float arrowLength = 0.36f;
         [SerializeField, Min(0.01f)] private float arrowRadius = 0.025f;
+        [Tooltip("Serialized URP Unlit shader reference to prevent shader stripping in mobile APK/IPA builds.")]
+        [SerializeField] private Shader unlitShader;
 
         [Header("Motion & Smoothing")]
         [SerializeField, Min(0f)] private float pulseAmplitude = 0.045f;
@@ -186,6 +188,20 @@ namespace RehabTrainer.AR_UI
 
         #region Procedural 3D Arrow Construction
 
+#if UNITY_EDITOR
+        private void Reset()
+        {
+            if (unlitShader == null)
+                unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+        }
+
+        private void OnValidate()
+        {
+            if (unlitShader == null)
+                unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+        }
+#endif
+
         private void BuildArrowVisual()
         {
             if (arrowPrefab != null)
@@ -195,11 +211,18 @@ namespace RehabTrainer.AR_UI
                 return;
             }
 
-            Shader urpUnlit = Shader.Find("Universal Render Pipeline/Unlit");
-            if (urpUnlit == null)
-                urpUnlit = Shader.Find("Sprites/Default");
+            Shader resolvedShader = unlitShader != null ? unlitShader : Shader.Find("Universal Render Pipeline/Unlit");
+            if (resolvedShader == null)
+                resolvedShader = Shader.Find("Unlit/Color");
+            if (resolvedShader == null)
+                resolvedShader = Shader.Find("Sprites/Default");
+            if (resolvedShader == null)
+            {
+                Debug.LogError("[CorrectionArrowController] Nessuno shader Unlit disponibile per la freccia 3D.");
+                return;
+            }
 
-            _arrowMaterial = new Material(urpUnlit)
+            _arrowMaterial = new Material(resolvedShader)
             {
                 color = arrowColor,
                 renderQueue = 3100

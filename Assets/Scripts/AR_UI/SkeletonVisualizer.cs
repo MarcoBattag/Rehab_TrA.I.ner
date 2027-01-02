@@ -71,6 +71,8 @@ namespace RehabTrainer.AR_UI
         [SerializeField, Range(0f, 0.2f)] private float cameraForwardOffset = 0.06f;
         [SerializeField, Range(0f, 1f)] private float minVisibility = 0.5f;
         [SerializeField] private bool showFaceLandmarks = false;
+        [Tooltip("Serialized URP Unlit shader reference to prevent shader stripping in mobile APK/IPA builds.")]
+        [SerializeField] private Shader unlitShader;
 
         [Header("Colors (Dynamic Green -> Yellow -> Red)")]
         [SerializeField] private Color goodJointColor = new Color(0.16f, 0.86f, 0.48f, 1f);
@@ -341,17 +343,38 @@ namespace RehabTrainer.AR_UI
 
         #region Initialization
 
+#if UNITY_EDITOR
+        private void Reset()
+        {
+            if (unlitShader == null)
+                unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+        }
+
+        private void OnValidate()
+        {
+            if (unlitShader == null)
+                unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+        }
+#endif
+
         private void BuildMaterials()
         {
-            Shader urpUnlit = Shader.Find("Universal Render Pipeline/Unlit");
-            if (urpUnlit == null)
-                urpUnlit = Shader.Find("Sprites/Default");
+            Shader resolvedShader = unlitShader != null ? unlitShader : Shader.Find("Universal Render Pipeline/Unlit");
+            if (resolvedShader == null)
+                resolvedShader = Shader.Find("Unlit/Color");
+            if (resolvedShader == null)
+                resolvedShader = Shader.Find("Sprites/Default");
+            if (resolvedShader == null)
+            {
+                Debug.LogError("[SkeletonVisualizer] Nessuno shader Unlit disponibile per i materiali dello scheletro.");
+                return;
+            }
 
-            _jointMaterial = new Material(urpUnlit);
+            _jointMaterial = new Material(resolvedShader);
             SetMaterialColor(_jointMaterial, goodJointColor);
-            _errorJointMaterial = new Material(urpUnlit);
+            _errorJointMaterial = new Material(resolvedShader);
             SetMaterialColor(_errorJointMaterial, errorJointColor);
-            _boneMaterial = new Material(urpUnlit);
+            _boneMaterial = new Material(resolvedShader);
             SetMaterialColor(_boneMaterial, boneColor);
         }
 
