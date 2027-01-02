@@ -685,7 +685,13 @@ namespace RehabTrainer.Math
                 errorJoint = worstAngleJoint;
                 if (hasPhaseSample)
                 {
-                    correctionDir = referenceLibrary.GetWorldCorrectionForJoint(in userFrame, in refSample, errorJoint, minLandmarkVisibility);
+                    correctionDir = referenceLibrary.GetWorldCorrectionForJoint(
+                        in userFrame,
+                        in refSample,
+                        errorJoint,
+                        minLandmarkVisibility,
+                        activeSettings.TrackedJoints,
+                        matchedMirrored);
                 }
                 if (correctionDir.sqrMagnitude < 1e-6f)
                 {

@@ -347,39 +347,7 @@ namespace RehabTrainer.Math
             // Closed-form optimal horizontal yaw alignment around +Y (upright poses only):
             // eliminates monocular Z yaw bias at 45° oblique and 90° side-profile camera angles
             // while preserving all vertical heights, torso lean, and joint flexion angles.
-            float cosYaw = 1f;
-            float sinYaw = 0f;
-            if (!refSample.isHorizontalFrame)
-            {
-                float cosSum = 0f;
-                float sinSum = 0f;
-                for (int i = 0; i < trackedJoints.Length; i++)
-                {
-                    PoseLandmark joint = trackedJoints[i];
-                    int userIdx = (int)joint;
-                    int refIdx = mirrored ? (int)PoseMathUtils.GetMirroredLandmark(joint) : userIdx;
-
-                    if (!_userValidScratch[userIdx] || refSample.validMask == null || !refSample.validMask[refIdx])
-                        continue;
-
-                    float vis = userFrame.GetVisibility(joint);
-                    float w = vis * vis;
-                    Vector3 u = _userNormalizedScratch[userIdx];
-                    Vector3 r = refSample.normalizedRelPositions[refIdx];
-                    if (mirrored)
-                        r.x = -r.x;
-
-                    cosSum += w * (u.x * r.x + u.z * r.z);
-                    sinSum += w * (u.z * r.x - u.x * r.z);
-                }
-
-                float mag = Mathf.Sqrt(cosSum * cosSum + sinSum * sinSum);
-                if (mag > 1e-5f)
-                {
-                    cosYaw = cosSum / mag;
-                    sinYaw = sinSum / mag;
-                }
-            }
+            ComputeOptimalHorizontalYaw(in userFrame, in refSample, trackedJoints, mirrored, out float cosYaw, out float sinYaw);
 
             float weightedSumMm = 0f;
             float totalWeight = 0f;
@@ -429,25 +397,74 @@ namespace RehabTrainer.Math
                     worstJointDeviationMm = distMm;
                     worstJoint = joint;
 
-                    Vector3 worldDelta = -weightedCameraDelta;
-                    worstWorldCorrectionDir = worldDelta.sqrMagnitude > 1e-8f ? worldDelta.normalized : Vector3.zero;
+                    // weightedCameraDelta already points from userLocal toward refLocal (the corrected posture)
+                    worstWorldCorrectionDir = weightedCameraDelta.sqrMagnitude > 1e-8f ? weightedCameraDelta.normalized : Vector3.zero;
                 }
             }
 
             return totalWeight > 1e-5f ? weightedSumMm / totalWeight : 0f;
         }
 
+        private void ComputeOptimalHorizontalYaw(
+            in PoseFrame userFrame,
+            in ReferencePoseSample refSample,
+            PoseLandmark[] trackedJoints,
+            bool mirrored,
+            out float cosYaw,
+            out float sinYaw)
+        {
+            cosYaw = 1f;
+            sinYaw = 0f;
+            if (refSample.isHorizontalFrame)
+                return;
+
+            if (trackedJoints == null || trackedJoints.Length == 0)
+                trackedJoints = PoseMathUtils.DefaultTrackedJoints;
+
+            float cosSum = 0f;
+            float sinSum = 0f;
+            for (int i = 0; i < trackedJoints.Length; i++)
+            {
+                PoseLandmark joint = trackedJoints[i];
+                int userIdx = (int)joint;
+                int refIdx = mirrored ? (int)PoseMathUtils.GetMirroredLandmark(joint) : userIdx;
+
+                if (!_userValidScratch[userIdx] || refSample.validMask == null || !refSample.validMask[refIdx])
+                    continue;
+
+                float vis = userFrame.GetVisibility(joint);
+                float w = vis * vis;
+                Vector3 u = _userNormalizedScratch[userIdx];
+                Vector3 r = refSample.normalizedRelPositions[refIdx];
+                if (mirrored)
+                    r.x = -r.x;
+
+                cosSum += w * (u.x * r.x + u.z * r.z);
+                sinSum += w * (u.z * r.x - u.x * r.z);
+            }
+
+            float mag = Mathf.Sqrt(cosSum * cosSum + sinSum * sinSum);
+            if (mag > 1e-5f)
+            {
+                cosYaw = cosSum / mag;
+                sinYaw = sinSum / mag;
+            }
+        }
+
         /// <summary>
-        /// Computes the world-space correction vector for a specific joint toward the phase-matched reference pose.
+        /// Computes the world-space correction vector pointing FROM the user's faulty joint TOWARD the phase-matched reference pose.
         /// </summary>
         public Vector3 GetWorldCorrectionForJoint(
             in PoseFrame userFrame,
             in ReferencePoseSample refSample,
             PoseLandmark joint,
-            float minVisibility)
+            float minVisibility,
+            PoseLandmark[] trackedJoints = null,
+            bool mirrored = false)
         {
-            int idx = (int)joint;
-            if (refSample.validMask == null || !refSample.validMask[idx])
+            int userIdx = (int)joint;
+            int refIdx = mirrored ? (int)PoseMathUtils.GetMirroredLandmark(joint) : userIdx;
+            if (refSample.validMask == null || !refSample.validMask[refIdx])
                 return Vector3.zero;
 
             if (!TryBuildNormalizedBodySpace(
@@ -464,13 +481,28 @@ namespace RehabTrainer.Math
                 return Vector3.zero;
             }
 
-            if (!_userValidScratch[idx])
+            if (!_userValidScratch[userIdx])
                 return Vector3.zero;
 
-            Vector3 deltaLocal = _userNormalizedScratch[idx] - refSample.normalizedRelPositions[idx];
-            Vector3 worldDelta = (bodyRight * deltaLocal.x)
+            ComputeOptimalHorizontalYaw(in userFrame, in refSample, trackedJoints, mirrored, out float cosYaw, out float sinYaw);
+
+            Vector3 rawUser = _userNormalizedScratch[userIdx];
+            Vector3 userLocal = new Vector3(
+                rawUser.x * cosYaw + rawUser.z * sinYaw,
+                rawUser.y,
+                -rawUser.x * sinYaw + rawUser.z * cosYaw);
+
+            Vector3 refLocal = refSample.normalizedRelPositions[refIdx];
+            if (mirrored)
+                refLocal.x = -refLocal.x;
+
+            Vector3 deltaLocal = refLocal - userLocal;
+            float unrotX = deltaLocal.x * cosYaw - deltaLocal.z * sinYaw;
+            float unrotZ = deltaLocal.x * sinYaw + deltaLocal.z * cosYaw;
+
+            Vector3 worldDelta = (bodyRight * unrotX)
                                + (bodyUp * deltaLocal.y)
-                               + (bodyForward * (deltaLocal.z * DepthErrorWeight));
+                               + (bodyForward * (unrotZ * DepthErrorWeight));
             return worldDelta.sqrMagnitude > 1e-8f ? worldDelta.normalized : Vector3.zero;
         }
 
