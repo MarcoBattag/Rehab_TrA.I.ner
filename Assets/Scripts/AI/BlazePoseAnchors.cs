@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -92,7 +93,28 @@ namespace RehabTrainer.AI
             float nmsIouThreshold = 0.3f,
             float roiScaleFactor = 1.25f)
         {
-            if (rawBoxes == null || rawScores == null || rawBoxes.Length < AnchorCount * 12 || rawScores.Length < AnchorCount)
+            if (rawBoxes == null || rawScores == null)
+                return new PoseRoi { isValid = false };
+
+            return DecodeBestRoi(
+                new ReadOnlySpan<float>(rawBoxes),
+                new ReadOnlySpan<float>(rawScores),
+                scoreThreshold,
+                nmsIouThreshold,
+                roiScaleFactor);
+        }
+
+        /// <summary>
+        /// Zero-allocation overload decoding the highest-confidence full-body person ROI directly from CPU tensor spans.
+        /// </summary>
+        public static PoseRoi DecodeBestRoi(
+            ReadOnlySpan<float> rawBoxes,
+            ReadOnlySpan<float> rawScores,
+            float scoreThreshold = 0.5f,
+            float nmsIouThreshold = 0.3f,
+            float roiScaleFactor = 1.25f)
+        {
+            if (rawBoxes.Length < AnchorCount * 12 || rawScores.Length < AnchorCount)
                 return new PoseRoi { isValid = false };
 
             Vector2[] anchors = GetAnchors();

@@ -273,10 +273,11 @@ namespace RehabTrainer.AI
 
                 using Tensor<float> boxesCpu = _pendingDetBoxes.ReadbackAndClone();
                 using Tensor<float> scoresCpu = _pendingDetScores.ReadbackAndClone();
-                float[] rawBoxes = boxesCpu.DownloadToArray();
-                float[] rawScores = scoresCpu.DownloadToArray();
 
-                _trackedRoi = BlazePoseAnchors.DecodeBestRoi(rawBoxes, rawScores, _asyncDetectionThreshold);
+                _trackedRoi = BlazePoseAnchors.DecodeBestRoi(
+                    boxesCpu.AsReadOnlySpan(),
+                    scoresCpu.AsReadOnlySpan(),
+                    _asyncDetectionThreshold);
                 _pendingDetBoxes = null;
                 _pendingDetScores = null;
 
@@ -318,9 +319,14 @@ namespace RehabTrainer.AI
                 {
                     using Tensor<float> lm2DCpu = _pendingLm2D.ReadbackAndClone();
                     using Tensor<float> worldCpu = _pendingLmWorld.ReadbackAndClone();
-                    float[] lm2D = lm2DCpu.DownloadToArray();
-                    float[] world3D = worldCpu.DownloadToArray();
-                    DecodeLandmarks(lm2D, world3D, _asyncActiveRoi, poseScore, _asyncCompensateRoiRotation, outWorldLandmarks, outVisibility);
+                    DecodeLandmarks(
+                        lm2DCpu.AsReadOnlySpan(),
+                        worldCpu.AsReadOnlySpan(),
+                        _asyncActiveRoi,
+                        poseScore,
+                        _asyncCompensateRoiRotation,
+                        outWorldLandmarks,
+                        outVisibility);
                     ok = true;
                 }
 
@@ -497,10 +503,10 @@ namespace RehabTrainer.AI
             using Tensor<float> boxesCpu = boxesGpu.ReadbackAndClone();
             using Tensor<float> scoresCpu = scoresGpu.ReadbackAndClone();
 
-            float[] rawBoxes = boxesCpu.DownloadToArray();
-            float[] rawScores = scoresCpu.DownloadToArray();
-
-            return BlazePoseAnchors.DecodeBestRoi(rawBoxes, rawScores, scoreThreshold);
+            return BlazePoseAnchors.DecodeBestRoi(
+                boxesCpu.AsReadOnlySpan(),
+                scoresCpu.AsReadOnlySpan(),
+                scoreThreshold);
         }
 
         private bool RunLandmarkStage(
@@ -545,22 +551,28 @@ namespace RehabTrainer.AI
             using Tensor<float> lm2DCpu = lm2DGpu.ReadbackAndClone();
             using Tensor<float> worldCpu = worldGpu.ReadbackAndClone();
 
-            float[] lm2D = lm2DCpu.DownloadToArray();
-            float[] world3D = worldCpu.DownloadToArray();
-
-            DecodeLandmarks(lm2D, world3D, roi, poseScore, compensateRoiRotation, outWorldLandmarks, outVisibility);
+            DecodeLandmarks(
+                lm2DCpu.AsReadOnlySpan(),
+                worldCpu.AsReadOnlySpan(),
+                roi,
+                poseScore,
+                compensateRoiRotation,
+                outWorldLandmarks,
+                outVisibility);
             return true;
         }
 
         private void DecodeLandmarks(
-            float[] lm2D,
-            float[] world3D,
+            ReadOnlySpan<float> lm2D,
+            ReadOnlySpan<float> world3D,
             PoseRoi roi,
             float poseScore,
             bool compensateRoiRotation,
             Vector3[] outWorldLandmarks,
             float[] outVisibility)
         {
+            if (lm2D.Length < PoseFrame.LandmarkCount * 5 || world3D.Length < PoseFrame.LandmarkCount * 3)
+                return;
             float cosR = Mathf.Cos(roi.rotationRad);
             float sinR = Mathf.Sin(roi.rotationRad);
             float invCrop = 1f / LandmarkSize;
