@@ -49,7 +49,7 @@ namespace RehabTrainer.AR_UI
         [SerializeField] private float previewCameraHeight = 1.15f;
         [SerializeField] private float previewLookAtHeight = 0.95f;
         [SerializeField] private float orbitSensitivity = 0.35f;
-        [SerializeField] private Color previewBackgroundColor = new Color(0.84f, 0.92f, 0.94f, 1f);
+        [SerializeField] private Color previewBackgroundColor = new Color(0.08f, 0.14f, 0.19f, 1f);
 
         [Header("Tabs & Scrollable Content")]
         [SerializeField] private Button[] tabButtons;
@@ -86,6 +86,11 @@ namespace RehabTrainer.AR_UI
 
         private void Awake()
         {
+            // Enforce high-contrast dark slate background for the 3D Ghost preview even on older serialized scenes
+            if (previewBackgroundColor.grayscale > 0.45f)
+            {
+                previewBackgroundColor = new Color(0.08f, 0.14f, 0.19f, 1f);
+            }
             BindControls();
         }
 

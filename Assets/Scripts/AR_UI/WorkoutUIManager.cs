@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using RehabTrainer.Core;
 using TMPro;
@@ -411,6 +412,21 @@ namespace RehabTrainer.AR_UI
         private InputAction _backInputAction;
 #endif
 
+        // Workout TopBar flip-camera button & Enhanced Profile UI runtime refs
+        private Button _workoutFlipCameraButton;
+        private Texture2D _flipCameraIconTex;
+        private bool _profileEnhancedBuilt;
+        private TMP_Text _profileBadgeText;
+        private TMP_Text _profileTitleText;
+        private TMP_Text _profileStatSessionsText;
+        private TMP_Text _profileStatStreakText;
+        private TMP_Text _profileStatMatchText;
+        private TMP_Text _profileReminderHeaderText;
+        private readonly Image[] _profileDayPillBgs = new Image[7];
+        private readonly TMP_Text[] _profileDayPillLabels = new TMP_Text[7];
+        private Button _profileExportButton;
+        private TMP_Text _profileExportFeedbackText;
+
         public bool IsLandscapeWorkout => _isLandscapeWorkout;
 
         private void Awake()
@@ -433,6 +449,8 @@ namespace RehabTrainer.AR_UI
             LoadSavedCircuits();
             EnsureAffondiUIButtons();
             EnsureExtraSummaryAndExitUI();
+            ApplySettingsScreenCleanup();
+            EnsureWorkoutFlipCameraButton();
             ApplySafeAreaToAllPanels();
             SetupAndroidBackInputAction();
             BindControls();
@@ -1035,13 +1053,14 @@ namespace RehabTrainer.AR_UI
             if (onboardingManager != null && !UserProfile.onboardingCompleted)
             {
                 HideAllMainPanels();
-                onboardingManager.BeginOnboarding(UserProfile);
+                onboardingManager.BeginOnboarding(UserProfile, isEditingProfile: false);
             }
             else
             {
                 if (onboardingManager != null)
                     onboardingManager.Hide();
 
+                WorkoutNotificationScheduler.SyncSchedule(UserProfile);
                 ShowHome();
             }
         }
@@ -1091,6 +1110,11 @@ namespace RehabTrainer.AR_UI
             }
 #endif
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
+            if (_flipCameraIconTex != null)
+            {
+                Destroy(_flipCameraIconTex);
+                _flipCameraIconTex = null;
+            }
             UnbindControls();
         }
 
@@ -1164,6 +1188,7 @@ namespace RehabTrainer.AR_UI
 
             // Workout HUD & overlays
             if (helpButton != null) helpButton.onClick.AddListener(OpenExerciseGuide);
+            if (_workoutFlipCameraButton != null) _workoutFlipCameraButton.onClick.AddListener(ToggleWorkoutCameraFacing);
             if (guideModal != null) guideModal.OnClosed += HandleGuideClosed;
             if (startCountdownButton != null) startCountdownButton.onClick.AddListener(BeginStartCountdown);
             if (skipRestButton != null) skipRestButton.onClick.AddListener(SkipRest);
@@ -1248,6 +1273,7 @@ namespace RehabTrainer.AR_UI
             if (profileBackButton != null) profileBackButton.onClick.RemoveAllListeners();
 
             if (helpButton != null) helpButton.onClick.RemoveAllListeners();
+            if (_workoutFlipCameraButton != null) _workoutFlipCameraButton.onClick.RemoveAllListeners();
             if (guideModal != null) guideModal.OnClosed -= HandleGuideClosed;
             if (startCountdownButton != null) startCountdownButton.onClick.RemoveAllListeners();
             if (skipRestButton != null) skipRestButton.onClick.RemoveAllListeners();
@@ -1355,12 +1381,13 @@ namespace RehabTrainer.AR_UI
                 return;
 
             HideAllMainPanels();
-            onboardingManager.BeginOnboarding(UserProfile);
+            onboardingManager.BeginOnboarding(UserProfile, isEditingProfile: true);
         }
 
         private void HandleOnboardingCompleted(UserProfileData updatedProfile)
         {
             UserProfile = updatedProfile;
+            WorkoutNotificationScheduler.SyncSchedule(UserProfile);
             OnUserProfileUpdated?.Invoke(UserProfile);
             ShowHome();
         }
@@ -1370,11 +1397,13 @@ namespace RehabTrainer.AR_UI
             _isCircuitMode = false;
             CurrentExercise = exercise;
 
-            // Sensible defaults: 30s for isometric holds, 10 reps for dynamic exercises
-            if (IsHoldExercise(exercise) && TargetRepsPerSet < 15)
-                TargetRepsPerSet = 30;
-            else if (!IsHoldExercise(exercise) && TargetRepsPerSet > 20)
-                TargetRepsPerSet = 10;
+            // Default reps / hold seconds adapted to the user's RehabLevel
+            if (UserProfile == null)
+                UserProfile = UserProfileStore.Load();
+
+            TargetRepsPerSet = IsHoldExercise(exercise)
+                ? UserProfile.GetDefaultHoldSecondsForLevel()
+                : UserProfile.GetDefaultRepsForLevel();
 
             if (setupExerciseTitleText != null)
                 setupExerciseTitleText.text = GetExerciseDisplayName(exercise);
@@ -1432,19 +1461,49 @@ namespace RehabTrainer.AR_UI
             if (UserProfile == null)
                 UserProfile = UserProfileStore.Load();
 
+            EnsureEnhancedProfileUI();
+
+            // 1. Header badge initials + user name
+            if (_profileBadgeText != null)
+                _profileBadgeText.text = UserProfile.GetUserInitials();
+
+            if (_profileTitleText != null)
+            {
+                string trimmedName = string.IsNullOrWhiteSpace(UserProfile.userName) ? string.Empty : UserProfile.userName.Trim();
+                _profileTitleText.text = string.IsNullOrEmpty(trimmedName)
+                    ? "Scheda Riabilitativa"
+                    : trimmedName;
+            }
+
+            // 2. Mini 3-column progress stats (Sessioni, Costanza, Match Medio)
+            int totalSessions = _sessionHistory.Count;
+            int streakDays = CalculateConsecutiveDayStreak();
+            float avgMatch = 0f;
+            if (totalSessions > 0)
+            {
+                float sum = 0f;
+                for (int i = 0; i < totalSessions; i++)
+                    sum += _sessionHistory[i].avgMatchPercent;
+                avgMatch = sum / totalSessions;
+            }
+
+            if (_profileStatSessionsText != null)
+                _profileStatSessionsText.text = totalSessions.ToString();
+            if (_profileStatStreakText != null)
+                _profileStatStreakText.text = streakDays == 1 ? "1 giorno" : $"{streakDays} giorni";
+            if (_profileStatMatchText != null)
+                _profileStatMatchText.text = totalSessions > 0 ? $"{Mathf.RoundToInt(avgMatch)}%" : "--";
+
+            // 3. Compact info rows (Avatar 3D + Livello, Aree)
             if (profileGenderText != null)
             {
-                string g = UserProfile.gender == AvatarGender.Male ? "Uomo (Avatar Y Bot)" : "Donna (Avatar X Bot)";
-                profileGenderText.text = $"Avatar 3D: {g}";
+                string g = UserProfile.gender == AvatarGender.Male ? "Uomo" : "Donna";
+                string lvl = UserProfile.GetRehabLevelDisplayName();
+                profileGenderText.text = $"Avatar 3D: <b>{g}</b>   •   Livello: <b>{lvl}</b>";
             }
 
             if (profileGoalText != null)
-            {
-                string notif = UserProfile.notificationsEnabled
-                    ? $"{UserProfile.EffectiveDaysPerWeek} sessioni / settimana (Promemoria attivi)"
-                    : $"{UserProfile.EffectiveDaysPerWeek} sessioni / settimana (Promemoria disattivati)";
-                profileGoalText.text = $"Obiettivo: {notif}";
-            }
+                profileGoalText.gameObject.SetActive(false);
 
             if (profileAreasText != null)
             {
@@ -1465,12 +1524,484 @@ namespace RehabTrainer.AR_UI
             }
 
             if (profileLastPainText != null)
+                profileLastPainText.gameObject.SetActive(false);
+
+            // 4. Visual 7-day reminder pills + time
+            if (_profileReminderHeaderText != null)
             {
-                int lastPain = GetLatestPainScore();
-                profileLastPainText.text = lastPain >= 0
-                    ? $"Ultimo dolore registrato (VAS): {lastPain} / 10 ({GetPainLabel(lastPain)})"
-                    : "Ultimo dolore registrato (VAS): Nessuna valutazione";
+                _profileReminderHeaderText.text = UserProfile.notificationsEnabled
+                    ? $"Promemoria: <b>{UserProfile.EffectiveDaysPerWeek} gg / sett</b>  •  ore <b>{UserProfile.GetFormattedReminderTime()}</b>"
+                    : $"Obiettivo: <b>{UserProfile.EffectiveDaysPerWeek} gg / sett</b>  (Promemoria disattivati)";
             }
+
+            int[] activeDays = UserProfile.GetActiveWeekdays();
+            HashSet<int> activeSet = new HashSet<int>(activeDays);
+            Color pillActiveBg = new Color(0.11f, 0.67f, 0.56f, 1f);
+            Color pillInactiveBg = new Color(0.91f, 0.95f, 0.96f, 1f);
+            Color pillInactiveTxt = new Color(0.45f, 0.56f, 0.62f, 1f);
+
+            for (int i = 0; i < 7; i++)
+            {
+                bool active = UserProfile.notificationsEnabled && activeSet.Contains(i);
+                if (_profileDayPillBgs[i] != null)
+                    _profileDayPillBgs[i].color = active ? pillActiveBg : pillInactiveBg;
+                if (_profileDayPillLabels[i] != null)
+                    _profileDayPillLabels[i].color = active ? Color.white : pillInactiveTxt;
+            }
+
+            if (_profileExportFeedbackText != null)
+                _profileExportFeedbackText.text = string.Empty;
+        }
+
+        private void EnsureEnhancedProfileUI()
+        {
+            if (_profileEnhancedBuilt || profilePanel == null)
+                return;
+
+            Transform cardTr = profilePanel.transform.Find("ProfileCard")
+                            ?? profilePanel.transform.Find("SafeAreaContainer/ProfileCard");
+            if (cardTr == null)
+                return;
+
+            _profileEnhancedBuilt = true;
+            TMP_FontAsset font = profileGenderText != null ? profileGenderText.font : TMP_Settings.defaultFontAsset;
+            Sprite pillSprite = profileEditButton != null ? profileEditButton.GetComponent<Image>()?.sprite : null;
+
+            RectTransform cardRt = cardTr.GetComponent<RectTransform>();
+            if (cardRt != null)
+                cardRt.sizeDelta = new Vector2(cardRt.sizeDelta.x, 1080f);
+
+            // Locate existing header badge & title texts
+            Transform badgeTr = cardTr.Find("ProfileBadge") ?? cardTr.Find("AvatarBadge");
+            if (badgeTr != null)
+            {
+                RectTransform bRt = badgeTr.GetComponent<RectTransform>();
+                if (bRt != null) bRt.anchoredPosition = new Vector2(0f, -88f);
+                _profileBadgeText = badgeTr.GetComponentInChildren<TMP_Text>(true);
+            }
+            Transform titleTr = cardTr.Find("ProfileTitle") ?? cardTr.Find("CardTitle");
+            if (titleTr != null)
+            {
+                RectTransform tRt = titleTr.GetComponent<RectTransform>();
+                if (tRt != null) tRt.anchoredPosition = new Vector2(0f, -182f);
+                _profileTitleText = titleTr.GetComponent<TMP_Text>();
+            }
+            else
+            {
+                // Fallback: locate first TMP_Text that says "Scheda Riabilitativa"
+                TMP_Text[] cardTexts = cardTr.GetComponentsInChildren<TMP_Text>(true);
+                for (int i = 0; i < cardTexts.Length; i++)
+                {
+                    if (cardTexts[i].text != null && cardTexts[i].text.Contains("Scheda"))
+                    {
+                        _profileTitleText = cardTexts[i];
+                        _profileTitleText.rectTransform.anchoredPosition = new Vector2(0f, -182f);
+                    }
+                    else if (_profileBadgeText == null && cardTexts[i].text != null && cardTexts[i].text.Trim() == "P")
+                    {
+                        _profileBadgeText = cardTexts[i];
+                        RectTransform parentRt = cardTexts[i].transform.parent as RectTransform;
+                        if (parentRt != null && parentRt != cardRt)
+                            parentRt.anchoredPosition = new Vector2(0f, -88f);
+                    }
+                }
+            }
+
+            // Mini 3-column stats strip (Sessioni | Costanza | Match Medio)
+            GameObject statsStrip = new GameObject("ProfileStatsStrip", typeof(RectTransform), typeof(Image), typeof(HorizontalLayoutGroup));
+            statsStrip.transform.SetParent(cardTr, false);
+            RectTransform statsRt = statsStrip.GetComponent<RectTransform>();
+            statsRt.anchorMin = new Vector2(0.5f, 1f);
+            statsRt.anchorMax = new Vector2(0.5f, 1f);
+            statsRt.pivot = new Vector2(0.5f, 1f);
+            statsRt.anchoredPosition = new Vector2(0f, -245f);
+            statsRt.sizeDelta = new Vector2(820f, 134f);
+
+            Image statsBg = statsStrip.GetComponent<Image>();
+            statsBg.color = new Color(0.93f, 0.98f, 0.97f, 1f);
+            if (pillSprite != null) { statsBg.sprite = pillSprite; statsBg.type = Image.Type.Sliced; }
+
+            HorizontalLayoutGroup statsHlg = statsStrip.GetComponent<HorizontalLayoutGroup>();
+            statsHlg.spacing = 12f;
+            statsHlg.padding = new RectOffset(14, 14, 14, 14);
+            statsHlg.childAlignment = TextAnchor.MiddleCenter;
+            statsHlg.childControlWidth = true;
+            statsHlg.childControlHeight = true;
+            statsHlg.childForceExpandWidth = true;
+            statsHlg.childForceExpandHeight = true;
+
+            _profileStatSessionsText = CreateProfileStatColumn(statsStrip.transform, "SESSIONI", "0", font);
+            _profileStatStreakText = CreateProfileStatColumn(statsStrip.transform, "COSTANZA", "0 giorni", font);
+            _profileStatMatchText = CreateProfileStatColumn(statsStrip.transform, "MATCH MEDIO", "--", font);
+
+            // Compact ProfileInfoBox positioned below stats strip
+            Transform infoBox = cardTr.Find("ProfileInfoBox");
+            if (infoBox != null)
+            {
+                RectTransform infoRt = infoBox.GetComponent<RectTransform>();
+                if (infoRt != null)
+                {
+                    infoRt.anchorMin = new Vector2(0.5f, 1f);
+                    infoRt.anchorMax = new Vector2(0.5f, 1f);
+                    infoRt.pivot = new Vector2(0.5f, 1f);
+                    infoRt.anchoredPosition = new Vector2(0f, -405f);
+                    infoRt.sizeDelta = new Vector2(820f, 175f);
+                }
+                VerticalLayoutGroup vlg = infoBox.GetComponent<VerticalLayoutGroup>();
+                if (vlg != null) vlg.spacing = 8f;
+
+                if (profileGenderText != null)
+                {
+                    profileGenderText.richText = true;
+                    profileGenderText.rectTransform.sizeDelta = new Vector2(800f, 58f);
+                }
+                if (profileAreasText != null)
+                    profileAreasText.rectTransform.sizeDelta = new Vector2(800f, 88f);
+            }
+
+            // Visual 7-day reminder section (header + L Ma Me G V S D pills)
+            GameObject remSection = new GameObject("ProfileReminderSection", typeof(RectTransform));
+            remSection.transform.SetParent(cardTr, false);
+            RectTransform remRt = remSection.GetComponent<RectTransform>();
+            remRt.anchorMin = new Vector2(0.5f, 1f);
+            remRt.anchorMax = new Vector2(0.5f, 1f);
+            remRt.pivot = new Vector2(0.5f, 1f);
+            remRt.anchoredPosition = new Vector2(0f, -605f);
+            remRt.sizeDelta = new Vector2(820f, 155f);
+
+            GameObject remHeaderGo = new GameObject("ReminderHeader", typeof(RectTransform), typeof(TextMeshProUGUI));
+            remHeaderGo.transform.SetParent(remSection.transform, false);
+            RectTransform remHeaderRt = remHeaderGo.GetComponent<RectTransform>();
+            remHeaderRt.anchorMin = new Vector2(0f, 1f);
+            remHeaderRt.anchorMax = new Vector2(1f, 1f);
+            remHeaderRt.pivot = new Vector2(0.5f, 1f);
+            remHeaderRt.anchoredPosition = Vector2.zero;
+            remHeaderRt.sizeDelta = new Vector2(0f, 50f);
+
+            _profileReminderHeaderText = remHeaderGo.GetComponent<TextMeshProUGUI>();
+            _profileReminderHeaderText.font = font;
+            _profileReminderHeaderText.fontSize = 30f;
+            _profileReminderHeaderText.richText = true;
+            _profileReminderHeaderText.alignment = TextAlignmentOptions.MidlineLeft;
+            _profileReminderHeaderText.color = new Color(0.11f, 0.25f, 0.31f, 1f);
+
+            GameObject daysRow = new GameObject("ReminderDayPills", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+            daysRow.transform.SetParent(remSection.transform, false);
+            RectTransform daysRt = daysRow.GetComponent<RectTransform>();
+            daysRt.anchorMin = new Vector2(0f, 0f);
+            daysRt.anchorMax = new Vector2(1f, 0f);
+            daysRt.pivot = new Vector2(0.5f, 0f);
+            daysRt.anchoredPosition = new Vector2(0f, 6f);
+            daysRt.sizeDelta = new Vector2(0f, 84f);
+
+            HorizontalLayoutGroup daysHlg = daysRow.GetComponent<HorizontalLayoutGroup>();
+            daysHlg.spacing = 12f;
+            daysHlg.childAlignment = TextAnchor.MiddleCenter;
+            daysHlg.childControlWidth = true;
+            daysHlg.childControlHeight = true;
+            daysHlg.childForceExpandWidth = true;
+            daysHlg.childForceExpandHeight = true;
+
+            for (int i = 0; i < 7; i++)
+            {
+                GameObject pillGo = new GameObject($"DayPill_{i}", typeof(RectTransform), typeof(Image));
+                pillGo.transform.SetParent(daysRow.transform, false);
+                Image pillImg = pillGo.GetComponent<Image>();
+                if (pillSprite != null) { pillImg.sprite = pillSprite; pillImg.type = Image.Type.Sliced; }
+                _profileDayPillBgs[i] = pillImg;
+
+                GameObject lblGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
+                lblGo.transform.SetParent(pillGo.transform, false);
+                RectTransform lblRt = lblGo.GetComponent<RectTransform>();
+                lblRt.anchorMin = Vector2.zero;
+                lblRt.anchorMax = Vector2.one;
+                lblRt.offsetMin = Vector2.zero;
+                lblRt.offsetMax = Vector2.zero;
+
+                TextMeshProUGUI lbl = lblGo.GetComponent<TextMeshProUGUI>();
+                lbl.text = UserProfileData.WeekdayShortLabels[i];
+                lbl.font = font;
+                lbl.fontSize = 28f;
+                lbl.fontStyle = FontStyles.Bold;
+                lbl.alignment = TextAlignmentOptions.Center;
+                _profileDayPillLabels[i] = lbl;
+            }
+
+            // Bottom action row: Modifica Profilo (left) + Esporta Report (right)
+            if (profileEditButton != null)
+            {
+                RectTransform editRt = profileEditButton.GetComponent<RectTransform>();
+                if (editRt != null)
+                {
+                    editRt.anchorMin = new Vector2(0.5f, 0f);
+                    editRt.anchorMax = new Vector2(0.5f, 0f);
+                    editRt.pivot = new Vector2(0.5f, 0.5f);
+                    editRt.anchoredPosition = new Vector2(-205f, 130f);
+                    editRt.sizeDelta = new Vector2(390f, 108f);
+                }
+
+                GameObject exportGo = Instantiate(profileEditButton.gameObject, profileEditButton.transform.parent);
+                exportGo.name = "Btn_ExportReport";
+                RectTransform expRt = exportGo.GetComponent<RectTransform>();
+                if (expRt != null)
+                {
+                    expRt.anchorMin = new Vector2(0.5f, 0f);
+                    expRt.anchorMax = new Vector2(0.5f, 0f);
+                    expRt.pivot = new Vector2(0.5f, 0.5f);
+                    expRt.anchoredPosition = new Vector2(205f, 130f);
+                    expRt.sizeDelta = new Vector2(390f, 108f);
+                }
+
+                Image expImg = exportGo.GetComponent<Image>();
+                if (expImg != null)
+                    expImg.color = new Color(0.14f, 0.45f, 0.56f, 1f);
+
+                TMP_Text expLbl = exportGo.GetComponentInChildren<TMP_Text>(true);
+                if (expLbl != null)
+                {
+                    expLbl.text = "Esporta Report";
+                    expLbl.color = Color.white;
+                }
+
+                _profileExportButton = exportGo.GetComponent<Button>();
+                if (_profileExportButton != null)
+                {
+                    _profileExportButton.onClick.RemoveAllListeners();
+                    _profileExportButton.onClick.AddListener(ExportPhysioReport);
+                }
+            }
+
+            // Export feedback line below buttons
+            GameObject fbGo = new GameObject("ProfileExportFeedback", typeof(RectTransform), typeof(TextMeshProUGUI));
+            fbGo.transform.SetParent(cardTr, false);
+            RectTransform fbRt = fbGo.GetComponent<RectTransform>();
+            fbRt.anchorMin = new Vector2(0.5f, 0f);
+            fbRt.anchorMax = new Vector2(0.5f, 0f);
+            fbRt.pivot = new Vector2(0.5f, 0.5f);
+            fbRt.anchoredPosition = new Vector2(0f, 44f);
+            fbRt.sizeDelta = new Vector2(820f, 44f);
+
+            _profileExportFeedbackText = fbGo.GetComponent<TextMeshProUGUI>();
+            _profileExportFeedbackText.font = font;
+            _profileExportFeedbackText.fontSize = 24f;
+            _profileExportFeedbackText.alignment = TextAlignmentOptions.Center;
+            _profileExportFeedbackText.color = new Color(0.09f, 0.58f, 0.48f, 1f);
+            _profileExportFeedbackText.text = string.Empty;
+        }
+
+        private static TMP_Text CreateProfileStatColumn(Transform parent, string title, string initialValue, TMP_FontAsset font)
+        {
+            GameObject col = new GameObject($"Stat_{title}", typeof(RectTransform), typeof(VerticalLayoutGroup));
+            col.transform.SetParent(parent, false);
+            VerticalLayoutGroup vlg = col.GetComponent<VerticalLayoutGroup>();
+            vlg.spacing = 4f;
+            vlg.childAlignment = TextAnchor.MiddleCenter;
+            vlg.childControlWidth = true;
+            vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
+
+            GameObject valGo = new GameObject("Value", typeof(RectTransform), typeof(TextMeshProUGUI));
+            valGo.transform.SetParent(col.transform, false);
+            TextMeshProUGUI valTxt = valGo.GetComponent<TextMeshProUGUI>();
+            valTxt.text = initialValue;
+            valTxt.font = font;
+            valTxt.fontSize = 40f;
+            valTxt.fontStyle = FontStyles.Bold;
+            valTxt.alignment = TextAlignmentOptions.Center;
+            valTxt.color = new Color(0.08f, 0.53f, 0.46f, 1f);
+            LayoutElement valLe = valGo.AddComponent<LayoutElement>();
+            valLe.preferredHeight = 52f;
+
+            GameObject titleGo = new GameObject("Title", typeof(RectTransform), typeof(TextMeshProUGUI));
+            titleGo.transform.SetParent(col.transform, false);
+            TextMeshProUGUI titleTxt = titleGo.GetComponent<TextMeshProUGUI>();
+            titleTxt.text = title;
+            titleTxt.font = font;
+            titleTxt.fontSize = 21f;
+            titleTxt.fontStyle = FontStyles.Bold;
+            titleTxt.alignment = TextAlignmentOptions.Center;
+            titleTxt.color = new Color(0.36f, 0.48f, 0.55f, 1f);
+            LayoutElement titleLe = titleGo.AddComponent<LayoutElement>();
+            titleLe.preferredHeight = 32f;
+
+            return valTxt;
+        }
+
+        public void ExportPhysioReport()
+        {
+            if (UserProfile == null)
+                UserProfile = UserProfileStore.Load();
+
+            string patient = string.IsNullOrWhiteSpace(UserProfile.userName) ? "Paziente" : UserProfile.userName.Trim();
+            StringBuilder csv = new StringBuilder();
+            csv.AppendLine("Data;Esercizio;Ripetizioni_o_Secondi;Serie_Completate;Serie_Totali;Durata_Sec;Match_Medio_Pct;Correzioni;Dolore_VAS");
+            for (int i = 0; i < _sessionHistory.Count; i++)
+            {
+                WorkoutSessionRecord r = _sessionHistory[i];
+                string painStr = r.painScore >= 0 ? r.painScore.ToString() : "";
+                csv.AppendLine($"{r.timestamp};{r.exerciseName};{r.reps};{r.completedSets};{r.totalSets};{Mathf.RoundToInt(r.durationSeconds)};{Mathf.RoundToInt(r.avgMatchPercent)};{r.correctionCount};{painStr}");
+            }
+
+            string fileName = $"RehabTrainer_Report_{DateTime.Now:yyyyMMdd_HHmm}.csv";
+            string filePath = Path.Combine(Application.persistentDataPath, fileName);
+            try
+            {
+                File.WriteAllText(filePath, csv.ToString(), Encoding.UTF8);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[WorkoutUIManager] Failed to write CSV report: {ex.Message}");
+            }
+
+            // Build readable summary text for clipboard / Android Share Sheet
+            StringBuilder summary = new StringBuilder();
+            summary.AppendLine($"REPORT RIABILITAZIONE — {patient}");
+            summary.AppendLine($"Livello: {UserProfile.GetRehabLevelDisplayName()} | Obiettivo: {UserProfile.EffectiveDaysPerWeek} gg/sett");
+            summary.AppendLine($"Sessioni totali: {_sessionHistory.Count} | Costanza: {CalculateConsecutiveDayStreak()} giorni");
+            summary.AppendLine();
+            int count = Mathf.Min(15, _sessionHistory.Count);
+            if (count == 0)
+            {
+                summary.AppendLine("Nessuna sessione registrata finora.");
+            }
+            else
+            {
+                summary.AppendLine("Ultime sessioni:");
+                for (int i = 0; i < count; i++)
+                {
+                    WorkoutSessionRecord r = _sessionHistory[i];
+                    string pain = r.painScore >= 0 ? $" | Dolore {r.painScore}/10" : string.Empty;
+                    summary.AppendLine($"• {r.timestamp} — {r.exerciseName}: {r.completedSets}/{r.totalSets} serie, {r.reps} reps/s, Match {Mathf.RoundToInt(r.avgMatchPercent)}%{pain}");
+                }
+            }
+
+            string shareText = summary.ToString();
+            GUIUtility.systemCopyBuffer = shareText;
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using (AndroidJavaClass intentClass = new AndroidJavaClass("android.content.Intent"))
+                using (AndroidJavaObject intentObj = new AndroidJavaObject("android.content.Intent"))
+                {
+                    intentObj.Call<AndroidJavaObject>("setAction", intentClass.GetStatic<string>("ACTION_SEND"));
+                    intentObj.Call<AndroidJavaObject>("setType", "text/plain");
+                    intentObj.Call<AndroidJavaObject>("putExtra", intentClass.GetStatic<string>("EXTRA_SUBJECT"), $"Report Rehab TrA.I.ner - {patient}");
+                    intentObj.Call<AndroidJavaObject>("putExtra", intentClass.GetStatic<string>("EXTRA_TEXT"), shareText);
+
+                    using (AndroidJavaClass unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+                    using (AndroidJavaObject activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
+                    using (AndroidJavaObject chooser = intentClass.CallStatic<AndroidJavaObject>("createChooser", intentObj, "Condividi Report Fisioterapista"))
+                    {
+                        activity.Call("startActivity", chooser);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[WorkoutUIManager] Android share intent error: {ex.Message}");
+            }
+#endif
+
+            if (_profileExportFeedbackText != null)
+                _profileExportFeedbackText.text = $"Report esportato e copiato ({fileName})";
+        }
+
+        /// <summary>
+        /// Hides obsolete Settings rows:
+        /// - Toggle_CorrectionBanner (text correction banner disabled in favor of 3D skeleton/avatar/arrow)
+        /// - Slider_GhostSpeed (avatar now mirrors user movement)
+        /// - Toggle_FrontCamera (moved to Workout TopBar next to '?')
+        /// - Settings_ReminderFreq (managed directly from Profile / Onboarding)
+        /// </summary>
+        private void ApplySettingsScreenCleanup()
+        {
+            if (showCorrectionBannerToggle != null && showCorrectionBannerToggle.transform.parent != null)
+                showCorrectionBannerToggle.transform.parent.gameObject.SetActive(false);
+
+            if (ghostSpeedSlider != null && ghostSpeedSlider.transform.parent != null)
+                ghostSpeedSlider.transform.parent.gameObject.SetActive(false);
+
+            if (useFrontCameraToggle != null && useFrontCameraToggle.transform.parent != null)
+                useFrontCameraToggle.transform.parent.gameObject.SetActive(false);
+
+            if (reminderFreqMinusButton != null && reminderFreqMinusButton.transform.parent != null)
+                reminderFreqMinusButton.transform.parent.gameObject.SetActive(false);
+
+            if (settingsPanel != null)
+            {
+                string[] rowsToHide = { "Toggle_CorrectionBanner", "Toggle_FrontCamera", "Slider_GhostSpeed", "Settings_ReminderFreq" };
+                Transform[] allChildren = settingsPanel.GetComponentsInChildren<Transform>(true);
+                for (int i = 0; i < allChildren.Length; i++)
+                {
+                    if (allChildren[i] == null) continue;
+                    for (int k = 0; k < rowsToHide.Length; k++)
+                    {
+                        if (allChildren[i].name == rowsToHide[k])
+                            allChildren[i].gameObject.SetActive(false);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Adds a circular Flip Camera button in Workout TopBar right next to the '?' HelpButton.
+        /// </summary>
+        private void EnsureWorkoutFlipCameraButton()
+        {
+            if (_workoutFlipCameraButton != null || helpButton == null)
+                return;
+
+            Transform parent = helpButton.transform.parent;
+            if (parent == null)
+                return;
+
+            RectTransform helpRt = helpButton.GetComponent<RectTransform>();
+            if (helpRt != null)
+                helpRt.anchoredPosition = new Vector2(28f, helpRt.anchoredPosition.y);
+
+            GameObject flipGo = Instantiate(helpButton.gameObject, parent);
+            flipGo.name = "FlipCameraButton";
+
+            RectTransform flipRt = flipGo.GetComponent<RectTransform>();
+            if (flipRt != null && helpRt != null)
+            {
+                flipRt.anchorMin = helpRt.anchorMin;
+                flipRt.anchorMax = helpRt.anchorMax;
+                flipRt.pivot = helpRt.pivot;
+                flipRt.sizeDelta = helpRt.sizeDelta;
+                flipRt.anchoredPosition = new Vector2(helpRt.anchoredPosition.x + helpRt.sizeDelta.x + 14f, helpRt.anchoredPosition.y);
+            }
+
+            // Replace '?' text with crisp procedural camera-flip icon
+            TMP_Text oldTxt = flipGo.GetComponentInChildren<TMP_Text>(true);
+            if (oldTxt != null)
+                oldTxt.gameObject.SetActive(false);
+
+            GameObject iconGo = new GameObject("CameraFlipIcon", typeof(RectTransform), typeof(Image));
+            iconGo.transform.SetParent(flipGo.transform, false);
+            RectTransform iconRt = iconGo.GetComponent<RectTransform>();
+            iconRt.anchorMin = new Vector2(0.5f, 0.5f);
+            iconRt.anchorMax = new Vector2(0.5f, 0.5f);
+            iconRt.pivot = new Vector2(0.5f, 0.5f);
+            iconRt.anchoredPosition = Vector2.zero;
+            iconRt.sizeDelta = new Vector2(58f, 58f);
+
+            Image iconImg = iconGo.GetComponent<Image>();
+            iconImg.sprite = RehabIconGenerator.CreateCameraFlipIcon(out _flipCameraIconTex);
+            iconImg.preserveAspect = true;
+            iconImg.raycastTarget = false;
+            iconImg.color = Color.white;
+
+            _workoutFlipCameraButton = flipGo.GetComponent<Button>();
+            if (_workoutFlipCameraButton != null)
+                _workoutFlipCameraButton.onClick.RemoveAllListeners();
+        }
+
+        public void ToggleWorkoutCameraFacing()
+        {
+            HandleFrontCameraToggle(!UseFrontCameraEnabled);
         }
 
         private void RefreshExerciseCards()
@@ -3131,8 +3662,15 @@ namespace RehabTrainer.AR_UI
             int newDays = Mathf.Clamp(UserProfile.EffectiveDaysPerWeek + delta, 1, 7);
             UserProfile.notificationFrequency = NotificationFrequency.Custom;
             UserProfile.customDaysPerWeek = newDays;
+            // Spread selected weekdays evenly when adjusted from the numeric Settings stepper
+            int[] spreadOrder = { 0, 2, 4, 1, 3, 5, 6 }; // L, Me, V, Ma, G, S, D
+            UserProfile.customDaysMask = 0;
+            for (int i = 0; i < newDays; i++)
+                UserProfile.SetCustomDaySelected(spreadOrder[i], true);
+
             UserProfile.notificationsEnabled = true;
             UserProfileStore.Save(UserProfile);
+            WorkoutNotificationScheduler.SyncSchedule(UserProfile);
 
             UpdateReminderFreqLabel();
             OnUserProfileUpdated?.Invoke(UserProfile);

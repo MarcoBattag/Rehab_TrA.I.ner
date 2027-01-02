@@ -11,6 +11,13 @@ namespace RehabTrainer.AR_UI
         Female = 1
     }
 
+    public enum RehabLevel
+    {
+        Iniziale = 0,
+        Intermedio = 1,
+        Avanzato = 2
+    }
+
     public enum BodyArea
     {
         Chest = 0,
@@ -40,17 +47,171 @@ namespace RehabTrainer.AR_UI
     public class UserProfileData
     {
         public bool onboardingCompleted;
+        public string userName = string.Empty;
+        public RehabLevel rehabLevel = RehabLevel.Intermedio;
         public AvatarGender gender = AvatarGender.Male;
         public bool cameraPermissionGranted;
         public bool notificationsEnabled = true;
         public NotificationFrequency notificationFrequency = NotificationFrequency.ThreePerWeek;
         public int customDaysPerWeek = 3;
+        /// <summary>Bitmask of selected weekdays for Custom reminders: bit 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun.</summary>
+        public int customDaysMask = 0b0010101; // Default: L, Me, V
+        public int reminderHour = 18;
+        public int reminderMinute = 0;
         public List<BodyArea> selectedBodyAreas = new List<BodyArea>();
 
-        public int EffectiveDaysPerWeek =>
-            notificationFrequency == NotificationFrequency.Custom
-                ? Mathf.Clamp(customDaysPerWeek, 1, 7)
-                : (int)notificationFrequency;
+        public int EffectiveDaysPerWeek
+        {
+            get
+            {
+                if (notificationFrequency == NotificationFrequency.Custom)
+                {
+                    int count = CountSelectedCustomDays();
+                    return count > 0 ? count : Mathf.Clamp(customDaysPerWeek, 1, 7);
+                }
+                return (int)notificationFrequency;
+            }
+        }
+
+        public bool IsCustomDaySelected(int mondayZeroIndex)
+        {
+            if (mondayZeroIndex < 0 || mondayZeroIndex > 6)
+                return false;
+            return (customDaysMask & (1 << mondayZeroIndex)) != 0;
+        }
+
+        public void SetCustomDaySelected(int mondayZeroIndex, bool selected)
+        {
+            if (mondayZeroIndex < 0 || mondayZeroIndex > 6)
+                return;
+
+            if (selected)
+                customDaysMask |= (1 << mondayZeroIndex);
+            else
+                customDaysMask &= ~(1 << mondayZeroIndex);
+
+            customDaysPerWeek = Mathf.Clamp(CountSelectedCustomDays(), 1, 7);
+        }
+
+        public int CountSelectedCustomDays()
+        {
+            int c = 0;
+            for (int i = 0; i < 7; i++)
+            {
+                if ((customDaysMask & (1 << i)) != 0)
+                    c++;
+            }
+            return c;
+        }
+
+        public List<DayOfWeek> GetReminderDaysOfWeek()
+        {
+            var result = new List<DayOfWeek>(7);
+            switch (notificationFrequency)
+            {
+                case NotificationFrequency.TwoPerWeek:
+                    result.Add(DayOfWeek.Tuesday);
+                    result.Add(DayOfWeek.Friday);
+                    break;
+                case NotificationFrequency.ThreePerWeek:
+                    result.Add(DayOfWeek.Monday);
+                    result.Add(DayOfWeek.Wednesday);
+                    result.Add(DayOfWeek.Friday);
+                    break;
+                case NotificationFrequency.FourPerWeek:
+                    result.Add(DayOfWeek.Monday);
+                    result.Add(DayOfWeek.Tuesday);
+                    result.Add(DayOfWeek.Thursday);
+                    result.Add(DayOfWeek.Saturday);
+                    break;
+                case NotificationFrequency.Custom:
+                default:
+                    // Map bit 0..6 (Mon..Sun) -> System.DayOfWeek
+                    DayOfWeek[] map =
+                    {
+                        DayOfWeek.Monday,
+                        DayOfWeek.Tuesday,
+                        DayOfWeek.Wednesday,
+                        DayOfWeek.Thursday,
+                        DayOfWeek.Friday,
+                        DayOfWeek.Saturday,
+                        DayOfWeek.Sunday
+                    };
+                    for (int i = 0; i < 7; i++)
+                    {
+                        if (IsCustomDaySelected(i))
+                            result.Add(map[i]);
+                    }
+                    if (result.Count == 0)
+                    {
+                        result.Add(DayOfWeek.Monday);
+                        result.Add(DayOfWeek.Wednesday);
+                        result.Add(DayOfWeek.Friday);
+                    }
+                    break;
+            }
+            return result;
+        }
+
+        public static readonly string[] WeekdayShortLabels = { "L", "Ma", "Me", "G", "V", "S", "D" };
+
+        public int[] GetActiveWeekdays()
+        {
+            List<DayOfWeek> days = GetReminderDaysOfWeek();
+            int[] indices = new int[days.Count];
+            for (int i = 0; i < days.Count; i++)
+                indices[i] = ((int)days[i] + 6) % 7; // Monday=0 .. Sunday=6
+            return indices;
+        }
+
+        public string GetFormattedReminderTime()
+        {
+            return $"{Mathf.Clamp(reminderHour, 0, 23):00}:{Mathf.Clamp(reminderMinute, 0, 59):00}";
+        }
+
+        public string GetUserInitials()
+        {
+            if (string.IsNullOrWhiteSpace(userName))
+                return "P";
+
+            string[] parts = userName.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
+                return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+
+            return char.ToUpperInvariant(parts[0][0]).ToString();
+        }
+
+        public int GetDefaultRepsForLevel()
+        {
+            switch (rehabLevel)
+            {
+                case RehabLevel.Iniziale: return 8;
+                case RehabLevel.Avanzato: return 15;
+                default:                  return 10;
+            }
+        }
+
+        public int GetDefaultHoldSecondsForLevel()
+        {
+            switch (rehabLevel)
+            {
+                case RehabLevel.Iniziale: return 20;
+                case RehabLevel.Avanzato: return 45;
+                default:                  return 30;
+            }
+        }
+
+        public string GetRehabLevelDisplayName() => GetRehabLevelDisplayName(rehabLevel);
+
+        public static string GetRehabLevelDisplayName(RehabLevel level)
+        {
+            switch (level)
+            {
+                case RehabLevel.Iniziale: return "Iniziale";
+                case RehabLevel.Avanzato: return "Avanzato";
+                default:                  return "Intermedio";
+            }
+        }
 
         public bool HasArea(BodyArea area)
         {
