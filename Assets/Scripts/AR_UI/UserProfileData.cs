@@ -223,8 +223,18 @@ namespace RehabTrainer.AR_UI
         /// </summary>
         public bool IsExerciseRecommended(ExerciseType exercise)
         {
-            if (selectedBodyAreas == null || selectedBodyAreas.Count == 0 || HasArea(BodyArea.FullBody))
+            if (selectedBodyAreas == null || selectedBodyAreas.Count == 0)
                 return false;
+
+            if (HasArea(BodyArea.FullBody))
+            {
+                return exercise == ExerciseType.AirSquat
+                    || exercise == ExerciseType.PushUp
+                    || exercise == ExerciseType.Plank
+                    || exercise == ExerciseType.KettlebellSwing
+                    || exercise == ExerciseType.Snatch
+                    || exercise == ExerciseType.Affondi;
+            }
 
             switch (exercise)
             {

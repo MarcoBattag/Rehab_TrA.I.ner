@@ -1073,7 +1073,7 @@ namespace RehabTrainer.AR_UI
             {
                 if (_profile.selectedBodyAreas.Count == 0)
                 {
-                    bodyAreasSummaryText.text = "Nessuna area selezionata (puoi modificare in seguito dalle Impostazioni).";
+                    bodyAreasSummaryText.text = "Nessuna area selezionata (puoi modificare in seguito dal Profilo).";
                 }
                 else
                 {
