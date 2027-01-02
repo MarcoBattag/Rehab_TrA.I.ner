@@ -19,10 +19,31 @@ namespace RehabTrainer.AR_UI
         [SerializeField] private Color repFlashColor = new Color(0.75f, 0.98f, 0.88f, 0.96f);
 
         private readonly Dictionary<GameObject, Coroutine> _panelFadeRoutines = new Dictionary<GameObject, Coroutine>();
+        private readonly Dictionary<Transform, Vector3> _activeBaseScales = new Dictionary<Transform, Vector3>();
         private Coroutine _repPunchRoutine;
+        private Transform _activePunchTarget;
         private Coroutine _cardFlashRoutine;
+        private Image _activeFlashImage;
         private Color _originalCardColor;
         private bool _hasOriginalCardColor;
+
+        private void OnDisable()
+        {
+            foreach (var kv in _activeBaseScales)
+            {
+                if (kv.Key != null)
+                    kv.Key.localScale = kv.Value;
+            }
+            _activeBaseScales.Clear();
+            _panelFadeRoutines.Clear();
+            _repPunchRoutine = null;
+            _activePunchTarget = null;
+
+            if (_activeFlashImage != null && _hasOriginalCardColor)
+                _activeFlashImage.color = _originalCardColor;
+            _cardFlashRoutine = null;
+            _activeFlashImage = null;
+        }
 
         /// <summary>
         /// Fades and subtly scales in a panel using a CanvasGroup (added automatically if missing).
@@ -37,12 +58,20 @@ namespace RehabTrainer.AR_UI
             if (cg == null)
                 cg = panel.AddComponent<CanvasGroup>();
 
+            Transform target = panel.transform;
             if (_panelFadeRoutines.TryGetValue(panel, out Coroutine running) && running != null)
             {
                 StopCoroutine(running);
+                if (_activeBaseScales.TryGetValue(target, out Vector3 prevBase))
+                    target.localScale = prevBase;
             }
 
-            _panelFadeRoutines[panel] = StartCoroutine(FadeInRoutine(panel, cg, panel.transform));
+            Vector3 baseScale = _activeBaseScales.TryGetValue(target, out Vector3 cachedBase)
+                ? cachedBase
+                : target.localScale;
+            _activeBaseScales[target] = baseScale;
+
+            _panelFadeRoutines[panel] = StartCoroutine(FadeInRoutine(panel, cg, target, baseScale));
         }
 
         /// <summary>
@@ -56,8 +85,22 @@ namespace RehabTrainer.AR_UI
             if (repTextTransform != null)
             {
                 if (_repPunchRoutine != null)
+                {
                     StopCoroutine(_repPunchRoutine);
-                _repPunchRoutine = StartCoroutine(PunchScaleRoutine(repTextTransform));
+                    if (_activePunchTarget != null && _activeBaseScales.TryGetValue(_activePunchTarget, out Vector3 prevPunchBase))
+                    {
+                        _activePunchTarget.localScale = prevPunchBase;
+                        if (_activePunchTarget != repTextTransform)
+                            _activeBaseScales.Remove(_activePunchTarget);
+                    }
+                }
+
+                Vector3 baseScale = _activeBaseScales.TryGetValue(repTextTransform, out Vector3 cachedBase)
+                    ? cachedBase
+                    : repTextTransform.localScale;
+                _activeBaseScales[repTextTransform] = baseScale;
+                _activePunchTarget = repTextTransform;
+                _repPunchRoutine = StartCoroutine(PunchScaleRoutine(repTextTransform, baseScale));
             }
 
             if (repCardBackground != null)
@@ -70,15 +113,16 @@ namespace RehabTrainer.AR_UI
 
                 if (_cardFlashRoutine != null)
                     StopCoroutine(_cardFlashRoutine);
+                _activeFlashImage = repCardBackground;
                 _cardFlashRoutine = StartCoroutine(FlashColorRoutine(repCardBackground, _originalCardColor));
             }
         }
 
-        private IEnumerator FadeInRoutine(GameObject panel, CanvasGroup cg, Transform target)
+        private IEnumerator FadeInRoutine(GameObject panel, CanvasGroup cg, Transform target, Vector3 baseScale)
         {
             float elapsed = 0f;
             float duration = Mathf.Max(0.05f, panelFadeDuration);
-            Vector3 startScale = Vector3.one * 0.96f;
+            Vector3 startScale = baseScale * 0.96f;
 
             cg.alpha = 0f;
             target.localScale = startScale;
@@ -91,33 +135,37 @@ namespace RehabTrainer.AR_UI
                 float eased = 1f - Mathf.Pow(1f - t, 3f); // EaseOutCubic
 
                 cg.alpha = eased;
-                target.localScale = Vector3.LerpUnclamped(startScale, Vector3.one, eased);
+                target.localScale = Vector3.LerpUnclamped(startScale, baseScale, eased);
                 yield return null;
             }
 
             if (cg != null)
             {
                 cg.alpha = 1f;
-                if (target != null)
-                    target.localScale = Vector3.one;
+            }
+
+            if (target != null)
+            {
+                target.localScale = baseScale;
+                _activeBaseScales.Remove(target);
             }
 
             if (panel != null)
                 _panelFadeRoutines.Remove(panel);
         }
 
-        private IEnumerator PunchScaleRoutine(Transform target)
+        private IEnumerator PunchScaleRoutine(Transform target, Vector3 baseScale)
         {
             float half = Mathf.Max(0.03f, punchDuration * 0.5f);
             float elapsed = 0f;
-            Vector3 peak = Vector3.one * punchScale;
+            Vector3 peak = baseScale * punchScale;
 
             while (elapsed < half)
             {
                 if (target == null) yield break;
                 elapsed += Time.unscaledDeltaTime;
                 float t = Mathf.Clamp01(elapsed / half);
-                target.localScale = Vector3.Lerp(Vector3.one, peak, t);
+                target.localScale = Vector3.Lerp(baseScale, peak, t);
                 yield return null;
             }
 
@@ -127,12 +175,19 @@ namespace RehabTrainer.AR_UI
                 if (target == null) yield break;
                 elapsed += Time.unscaledDeltaTime;
                 float t = Mathf.Clamp01(elapsed / half);
-                target.localScale = Vector3.Lerp(peak, Vector3.one, t);
+                target.localScale = Vector3.Lerp(peak, baseScale, t);
                 yield return null;
             }
 
             if (target != null)
-                target.localScale = Vector3.one;
+            {
+                target.localScale = baseScale;
+                _activeBaseScales.Remove(target);
+            }
+
+            if (_activePunchTarget == target)
+                _activePunchTarget = null;
+            _repPunchRoutine = null;
         }
 
         private IEnumerator FlashColorRoutine(Image img, Color baseColor)
