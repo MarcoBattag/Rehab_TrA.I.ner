@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 #if UNITY_ANDROID
@@ -68,32 +69,44 @@ namespace RehabTrainer.AR_UI
 
             Debug.Log($"[WorkoutNotificationScheduler] Schedulate {days.Count} notifiche settimanali Android alle {hour:00}:{minute:00}.");
 #elif UNITY_IOS && !UNITY_EDITOR
+            const int weeksToPreSchedule = 4;
+            int scheduledCount = 0;
+
             for (int i = 0; i < days.Count; i++)
             {
-                DateTime nextFire = ComputeNextOccurrence(days[i], hour, minute);
-                var trigger = new iOSNotificationCalendarTrigger
+                DateTime firstFire = ComputeNextOccurrence(days[i], hour, minute);
+                for (int week = 0; week < weeksToPreSchedule; week++)
                 {
-                    Hour = nextFire.Hour,
-                    Minute = nextFire.Minute,
-                    Repeats = true
-                };
+                    DateTime fireDate = firstFire.AddDays(week * 7);
+                    var trigger = new iOSNotificationCalendarTrigger
+                    {
+                        Year = fireDate.Year,
+                        Month = fireDate.Month,
+                        Day = fireDate.Day,
+                        Hour = fireDate.Hour,
+                        Minute = fireDate.Minute,
+                        Second = 0,
+                        Repeats = false
+                    };
 
-                var notification = new iOSNotification
-                {
-                    Identifier = $"rehab_reminder_{(int)days[i]}",
-                    Title = NotificationTitle,
-                    Body = NotificationBody,
-                    ShowInForeground = true,
-                    ForegroundPresentationOption = PresentationOption.Alert | PresentationOption.Sound,
-                    CategoryIdentifier = "rehab_reminders",
-                    ThreadIdentifier = "rehab_reminders",
-                    Trigger = trigger
-                };
+                    var notification = new iOSNotification
+                    {
+                        Identifier = $"rehab_reminder_{(int)days[i]}_w{week}",
+                        Title = NotificationTitle,
+                        Body = NotificationBody,
+                        ShowInForeground = true,
+                        ForegroundPresentationOption = PresentationOption.Alert | PresentationOption.Sound,
+                        CategoryIdentifier = "rehab_reminders",
+                        ThreadIdentifier = "rehab_reminders",
+                        Trigger = trigger
+                    };
 
-                iOSNotificationCenter.ScheduleNotification(notification);
+                    iOSNotificationCenter.ScheduleNotification(notification);
+                    scheduledCount++;
+                }
             }
 
-            Debug.Log($"[WorkoutNotificationScheduler] Schedulate {days.Count} notifiche iOS alle {hour:00}:{minute:00}.");
+            Debug.Log($"[WorkoutNotificationScheduler] Schedulate {scheduledCount} notifiche settimanali iOS ({days.Count} gg/sett x {weeksToPreSchedule} sett) alle {hour:00}:{minute:00}.");
 #else
             Debug.Log($"[WorkoutNotificationScheduler] (Editor) Promemoria configurati: {days.Count} giorni/sett alle {hour:00}:{minute:00}.");
 #endif
@@ -128,6 +141,8 @@ namespace RehabTrainer.AR_UI
             callbacks.PermissionDenied += _ => onComplete?.Invoke(false);
             callbacks.PermissionDeniedAndDontAskAgain += _ => onComplete?.Invoke(false);
             Permission.RequestUserPermission(postNotifications, callbacks);
+#elif UNITY_IOS && !UNITY_EDITOR
+            IosPermissionRunner.Request(onComplete);
 #else
             onComplete?.Invoke(true);
 #endif
@@ -145,6 +160,36 @@ namespace RehabTrainer.AR_UI
 
             return candidate;
         }
+
+#if UNITY_IOS && !UNITY_EDITOR
+        private sealed class IosPermissionRunner : MonoBehaviour
+        {
+            public static void Request(Action<bool> onComplete)
+            {
+                GameObject runnerGo = new GameObject("RehabTrainer_IosNotificationAuth");
+                DontDestroyOnLoad(runnerGo);
+                IosPermissionRunner runner = runnerGo.AddComponent<IosPermissionRunner>();
+                runner.StartCoroutine(runner.RequestRoutine(onComplete));
+            }
+
+            private IEnumerator RequestRoutine(Action<bool> onComplete)
+            {
+                var options = AuthorizationOption.Alert | AuthorizationOption.Badge | AuthorizationOption.Sound;
+                bool granted = false;
+                using (var req = new AuthorizationRequest(options, false))
+                {
+                    while (!req.IsFinished)
+                    {
+                        yield return null;
+                    }
+                    granted = req.Granted;
+                }
+
+                onComplete?.Invoke(granted);
+                Destroy(gameObject);
+            }
+        }
+#endif
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         private static void EnsureAndroidChannel()
