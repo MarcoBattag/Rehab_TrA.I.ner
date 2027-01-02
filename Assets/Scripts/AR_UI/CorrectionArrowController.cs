@@ -40,6 +40,7 @@ namespace RehabTrainer.AR_UI
 
         private bool _isActive;
         private float _severeErrorTimer;
+        private float _lastFeedbackTime = -1f;
         private Vector3 _targetPosition;
         private Quaternion _targetRotation = Quaternion.identity;
         private Vector3 _targetDirection = Vector3.forward;
@@ -117,6 +118,12 @@ namespace RehabTrainer.AR_UI
         /// </summary>
         public void ApplyFeedback(ExerciseFeedback feedback)
         {
+            float now = Time.time;
+            float feedbackDt = (_lastFeedbackTime >= 0f && (now - _lastFeedbackTime) > 0f && (now - _lastFeedbackTime) <= 0.5f)
+                ? (now - _lastFeedbackTime)
+                : Time.deltaTime;
+            _lastFeedbackTime = now;
+
             bool isSevereError = feedback.hasError
                               && feedback.correctionDir.sqrMagnitude >= 0.0001f
                               && feedback.matchPercent <= maxMatchPercentToShowArrow;
@@ -124,11 +131,12 @@ namespace RehabTrainer.AR_UI
             if (!isSevereError)
             {
                 _severeErrorTimer = 0f;
-                HideArrow();
+                if (_isActive)
+                    HideArrow();
                 return;
             }
 
-            _severeErrorTimer += Time.deltaTime;
+            _severeErrorTimer += feedbackDt;
             if (_severeErrorTimer < minErrorDurationSeconds)
                 return;
 
@@ -169,6 +177,7 @@ namespace RehabTrainer.AR_UI
         {
             _isActive = false;
             _severeErrorTimer = 0f;
+            _lastFeedbackTime = -1f;
             if (_arrowInstance != null && _arrowInstance.activeSelf)
                 _arrowInstance.SetActive(false);
         }
