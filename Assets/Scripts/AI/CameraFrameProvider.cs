@@ -78,6 +78,7 @@ namespace RehabTrainer.AI
         private bool _waitingForCameraPermission;
         private bool _cameraPermissionRequested;
         private bool _usingDefaultWebCamResolution;
+        private bool _useExplicitDeviceIndex;
         private int _activeWebCamDeviceIndex;
         private int _androidFallbackAttempts;
         private float _webCamStartTimestamp;
@@ -120,6 +121,7 @@ namespace RehabTrainer.AI
 
         private void Awake()
         {
+            _useExplicitDeviceIndex = preferredWebCamIndex > 0 && !preferFrontCamera;
             EnsureResources();
         }
 
@@ -231,8 +233,22 @@ namespace RehabTrainer.AI
                     WebCamDevice[] devices = WebCamTexture.devices;
                     if (_androidFallbackAttempts >= 2 && devices != null && devices.Length > 1)
                     {
-                        preferredWebCamIndex = (_activeWebCamDeviceIndex + 1) % devices.Length;
-                        preferFrontCamera = false;
+                        int nextSameFacing = -1;
+                        for (int offset = 1; offset < devices.Length; offset++)
+                        {
+                            int candidate = (_activeWebCamDeviceIndex + offset) % devices.Length;
+                            if (devices[candidate].isFrontFacing == preferFrontCamera)
+                            {
+                                nextSameFacing = candidate;
+                                break;
+                            }
+                        }
+
+                        preferredWebCamIndex = nextSameFacing >= 0
+                            ? nextSameFacing
+                            : (_activeWebCamDeviceIndex + 1) % devices.Length;
+                        preferFrontCamera = devices[preferredWebCamIndex].isFrontFacing;
+                        _useExplicitDeviceIndex = true;
                     }
 
                     Debug.LogWarning($"[CameraFrameProvider] WebCam initialization stalled ({_webCamTexture.width}x{_webCamTexture.height}), fallback attempt #{_androidFallbackAttempts}...");
@@ -277,6 +293,10 @@ namespace RehabTrainer.AI
             bool changed = (preferFrontCamera != front) || (mirrorHorizontally != front);
             preferFrontCamera = front;
             mirrorHorizontally = front;
+            if (changed)
+            {
+                _useExplicitDeviceIndex = false;
+            }
 
             if (_activeSource == ActiveSourceKind.ARCamera && arCameraManager != null)
             {
@@ -334,8 +354,10 @@ namespace RehabTrainer.AI
             if (devices == null || devices.Length <= 1)
                 return;
 
-            preferredWebCamIndex = (preferredWebCamIndex + 1) % devices.Length;
-            preferFrontCamera = false;
+            int baseIndex = (_activeSource == ActiveSourceKind.WebCam) ? _activeWebCamDeviceIndex : preferredWebCamIndex;
+            preferredWebCamIndex = (baseIndex + 1) % devices.Length;
+            preferFrontCamera = devices[preferredWebCamIndex].isFrontFacing;
+            _useExplicitDeviceIndex = true;
             _usingDefaultWebCamResolution = false;
             _androidFallbackAttempts = 0;
             StopSource();
@@ -565,13 +587,18 @@ namespace RehabTrainer.AI
             if (devices == null || devices.Length == 0)
                 return false;
 
-            int chosenIndex = Mathf.Clamp(preferredWebCamIndex, 0, devices.Length - 1);
-            for (int i = 0; i < devices.Length; i++)
+            int startIndex = Mathf.Clamp(preferredWebCamIndex, 0, devices.Length - 1);
+            int chosenIndex = startIndex;
+            if (!_useExplicitDeviceIndex)
             {
-                if (devices[i].isFrontFacing == preferFrontCamera)
+                for (int offset = 0; offset < devices.Length; offset++)
                 {
-                    chosenIndex = i;
-                    break;
+                    int idx = (startIndex + offset) % devices.Length;
+                    if (devices[idx].isFrontFacing == preferFrontCamera)
+                    {
+                        chosenIndex = idx;
+                        break;
+                    }
                 }
             }
 
