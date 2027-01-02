@@ -418,6 +418,7 @@ namespace RehabTrainer.AR_UI
 
         // Workout TopBar flip-camera button & Enhanced Profile UI runtime refs
         private Button _workoutFlipCameraButton;
+        private Sprite _flipCameraIconSprite;
         private Texture2D _flipCameraIconTex;
         private bool _profileEnhancedBuilt;
         private TMP_Text _profileBadgeText;
@@ -1114,6 +1115,11 @@ namespace RehabTrainer.AR_UI
             }
 #endif
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
+            if (_flipCameraIconSprite != null)
+            {
+                Destroy(_flipCameraIconSprite);
+                _flipCameraIconSprite = null;
+            }
             if (_flipCameraIconTex != null)
             {
                 Destroy(_flipCameraIconTex);
@@ -2085,7 +2091,8 @@ namespace RehabTrainer.AR_UI
             iconRt.sizeDelta = new Vector2(58f, 58f);
 
             Image iconImg = iconGo.GetComponent<Image>();
-            iconImg.sprite = RehabIconGenerator.CreateCameraFlipIcon(out _flipCameraIconTex);
+            _flipCameraIconSprite = RehabIconGenerator.CreateCameraFlipIcon(out _flipCameraIconTex);
+            iconImg.sprite = _flipCameraIconSprite;
             iconImg.preserveAspect = true;
             iconImg.raycastTarget = false;
             iconImg.color = Color.white;

@@ -159,6 +159,27 @@ namespace RehabTrainer.AR_UI
         private void OnDestroy()
         {
             UnbindControls();
+
+            if (_bodyAreaNormalSprites != null)
+            {
+                for (int i = 0; i < _bodyAreaNormalSprites.Length; i++)
+                {
+                    if (_bodyAreaNormalSprites[i] != null)
+                        Destroy(_bodyAreaNormalSprites[i]);
+                }
+                _bodyAreaNormalSprites = null;
+            }
+
+            if (_bodyAreaSelectedSprites != null)
+            {
+                for (int i = 0; i < _bodyAreaSelectedSprites.Length; i++)
+                {
+                    if (_bodyAreaSelectedSprites[i] != null)
+                        Destroy(_bodyAreaSelectedSprites[i]);
+                }
+                _bodyAreaSelectedSprites = null;
+            }
+
             for (int i = 0; i < _runtimeTextures.Count; i++)
             {
                 if (_runtimeTextures[i] != null)
