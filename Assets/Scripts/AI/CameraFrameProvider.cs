@@ -278,6 +278,17 @@ namespace RehabTrainer.AI
             preferFrontCamera = front;
             mirrorHorizontally = front;
 
+            if (_activeSource == ActiveSourceKind.ARCamera && arCameraManager != null)
+            {
+                CameraFacingDirection desiredFacing = front ? CameraFacingDirection.User : CameraFacingDirection.World;
+                if (arCameraManager.requestedFacingDirection != desiredFacing)
+                {
+                    arCameraManager.requestedFacingDirection = desiredFacing;
+                    _hasNewFrame = false;
+                }
+                return;
+            }
+
             if (restartIfNeeded && changed && isActiveAndEnabled)
             {
                 _usingDefaultWebCamResolution = false;
@@ -460,10 +471,13 @@ namespace RehabTrainer.AI
 
             if (ShouldUseARCamera() && arCameraManager != null)
             {
+                arCameraManager.requestedFacingDirection = preferFrontCamera
+                    ? CameraFacingDirection.User
+                    : CameraFacingDirection.World;
                 arCameraManager.frameReceived += OnARCameraFrameReceived;
                 _activeSource = ActiveSourceKind.ARCamera;
                 ActiveCameraName = "ARCameraManager (ARCore)";
-                Debug.Log("[CameraFrameProvider] Started ARCameraManager input stream.");
+                Debug.Log($"[CameraFrameProvider] Started ARCameraManager input stream (facing={arCameraManager.requestedFacingDirection}).");
                 return;
             }
 
@@ -734,7 +748,10 @@ namespace RehabTrainer.AI
                 _sourceWidth = swapped ? outH : outW;
                 _sourceHeight = swapped ? outW : outH;
 
-                bool mirror = mirrorHorizontally && arCameraManager.currentFacingDirection == CameraFacingDirection.User;
+                CameraFacingDirection activeFacing = arCameraManager.currentFacingDirection;
+                bool isUserFacing = activeFacing == CameraFacingDirection.User
+                                 || (activeFacing == CameraFacingDirection.None && preferFrontCamera);
+                bool mirror = mirrorHorizontally && isUserFacing;
                 BlitToSquareFrame(_arCpuTexture, _sourceWidth, _sourceHeight, rotRad, mirror, false);
             }
         }

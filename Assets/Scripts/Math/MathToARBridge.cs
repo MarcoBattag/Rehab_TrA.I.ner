@@ -619,7 +619,7 @@ namespace RehabTrainer.Math
                 return metricPose;
 
             CameraFrameProvider cam = aiPipeline.CameraProvider;
-            if (cam == null || !cam.IsReady || cam.IsUsingARCamera)
+            if (cam == null || !cam.IsReady)
                 return metricPose;
 
             if (attachedCamera == null)
@@ -629,10 +629,12 @@ namespace RehabTrainer.Math
                     return metricPose;
             }
 
+            // ARCameraBackground renders fullscreen aspect-fill (Cover); WebcamBackgroundQuad respects fitFullBodyWithoutCropping
+            bool effectiveFitFullBody = !cam.IsUsingARCamera && fitFullBodyWithoutCropping;
             ComputeWebcamQuadDimensions(
                 attachedCamera,
                 Mathf.Max(0.1f, cam.OrientedAspectRatio),
-                fitFullBodyWithoutCropping,
+                effectiveFitFullBody,
                 out float quadDist,
                 out float quadW,
                 out float quadH);
