@@ -1,19 +1,27 @@
-using System.Collections.Generic;
 using UnityEngine;
 using RehabTrainer.Core;
 
 namespace RehabTrainer.Math
 {
     /// <summary>
-    /// Measures 3D spatial jitter (stability noise in millimeters) over a rolling window of frames.
-    /// Computes the mean 3D standard deviation (RMS distance from window centroid) across tracked joints.
-    /// Designed for the "Show It with Numbers" benchmark when the user holds a static pose.
+    /// Measures 3D high-frequency spatial jitter (tracking stability noise in millimeters) over a rolling window.
+    /// Uses the normalized discrete second difference ||p_t - 2*p_{t-1} + p_{t-2}|| / sqrt(6):
+    /// - Unbiased estimator of 3D standard deviation (sigma) when holding a static pose.
+    /// - Automatically cancels locally linear voluntary movement during dynamic exercises (Squat, Swing, Push-Up).
+    /// Implemented with pre-allocated flat ring buffers (zero Dictionary/Queue lookups and zero per-frame allocations).
     /// </summary>
     public class JitterTracker
     {
+        private const float InvSqrt6 = 0.40824829f; // 1 / sqrt(1^2 + (-2)^2 + 1^2)
+
         private readonly int windowSize;
         private readonly PoseLandmark[] trackedJoints;
-        private readonly Dictionary<PoseLandmark, Queue<Vector3>> histories;
+        private readonly Vector3[] prev1;
+        private readonly Vector3[] prev2;
+        private readonly int[] consecutiveValid;
+        private readonly float[,] sqSecondDiffRing;
+        private readonly int[] ringHead;
+        private readonly int[] ringCount;
 
         public float CurrentJitterMm { get; private set; }
 
@@ -24,24 +32,29 @@ namespace RehabTrainer.Math
                 ? trackedJoints
                 : PoseMathUtils.DefaultTrackedJoints;
 
-            histories = new Dictionary<PoseLandmark, Queue<Vector3>>(this.trackedJoints.Length);
-            for (int i = 0; i < this.trackedJoints.Length; i++)
-            {
-                histories[this.trackedJoints[i]] = new Queue<Vector3>(this.windowSize);
-            }
+            int jointCount = this.trackedJoints.Length;
+            prev1 = new Vector3[jointCount];
+            prev2 = new Vector3[jointCount];
+            consecutiveValid = new int[jointCount];
+            sqSecondDiffRing = new float[jointCount, this.windowSize];
+            ringHead = new int[jointCount];
+            ringCount = new int[jointCount];
         }
 
         public void Reset()
         {
-            foreach (var queue in histories.Values)
+            int jointCount = trackedJoints.Length;
+            for (int i = 0; i < jointCount; i++)
             {
-                queue.Clear();
+                consecutiveValid[i] = 0;
+                ringHead[i] = 0;
+                ringCount[i] = 0;
             }
             CurrentJitterMm = 0f;
         }
 
         /// <summary>
-        /// Pushes the latest <see cref="PoseFrame"/> and returns the updated spatial jitter in millimeters.
+        /// Pushes the latest <see cref="PoseFrame"/> and returns the updated high-frequency spatial jitter in millimeters.
         /// </summary>
         public float Update(in PoseFrame frame, float minVisibility = 0.5f)
         {
@@ -57,40 +70,52 @@ namespace RehabTrainer.Math
             for (int i = 0; i < trackedJoints.Length; i++)
             {
                 PoseLandmark joint = trackedJoints[i];
-                Queue<Vector3> queue = histories[joint];
 
                 if (frame.GetVisibility(joint) < minVisibility)
                 {
-                    queue.Clear();
+                    consecutiveValid[i] = 0;
+                    ringHead[i] = 0;
+                    ringCount[i] = 0;
                     continue;
                 }
 
-                queue.Enqueue(frame.GetLandmark(joint));
-                while (queue.Count > windowSize)
+                Vector3 curr = frame.GetLandmark(joint);
+                if (consecutiveValid[i] == 0)
                 {
-                    queue.Dequeue();
-                }
-
-                if (queue.Count < 2)
+                    prev1[i] = curr;
+                    consecutiveValid[i] = 1;
                     continue;
-
-                // 1. Compute centroid over the rolling window
-                Vector3 mean = Vector3.zero;
-                foreach (Vector3 pos in queue)
-                {
-                    mean += pos;
-                }
-                mean /= queue.Count;
-
-                // 2. Compute 3D RMS deviation (standard deviation) in meters, convert to mm
-                float sumSqDist = 0f;
-                foreach (Vector3 pos in queue)
-                {
-                    sumSqDist += (pos - mean).sqrMagnitude;
                 }
 
-                float rmsMeters = Mathf.Sqrt(sumSqDist / queue.Count);
-                totalStdDevMm += rmsMeters * 1000f;
+                if (consecutiveValid[i] == 1)
+                {
+                    prev2[i] = prev1[i];
+                    prev1[i] = curr;
+                    consecutiveValid[i] = 2;
+                    continue;
+                }
+
+                Vector3 secondDiff = curr - (2f * prev1[i]) + prev2[i];
+                prev2[i] = prev1[i];
+                prev1[i] = curr;
+
+                int head = ringHead[i];
+                sqSecondDiffRing[i, head] = secondDiff.sqrMagnitude;
+                ringHead[i] = (head + 1) % windowSize;
+                if (ringCount[i] < windowSize)
+                {
+                    ringCount[i]++;
+                }
+
+                int count = ringCount[i];
+                float sumSq = 0f;
+                for (int k = 0; k < count; k++)
+                {
+                    sumSq += sqSecondDiffRing[i, k];
+                }
+
+                float sigmaMeters = Mathf.Sqrt(sumSq / count) * InvSqrt6;
+                totalStdDevMm += sigmaMeters * 1000f;
                 validJointCount++;
             }
 
@@ -99,4 +124,3 @@ namespace RehabTrainer.Math
         }
     }
 }
-

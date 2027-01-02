@@ -71,12 +71,13 @@ namespace RehabTrainer.AI
         private readonly Vector3[] _smoothedHipLandmarks = new Vector3[PoseFrame.LandmarkCount];
         private readonly Vector3[] _worldLandmarks = new Vector3[PoseFrame.LandmarkCount];
         private readonly Vector3[] _prevHipLandmarks = new Vector3[PoseFrame.LandmarkCount];
+        private readonly Vector3[] _prev2HipLandmarks = new Vector3[PoseFrame.LandmarkCount];
         private readonly float[] _visibilityBuffer = new float[PoseFrame.LandmarkCount];
 
         private readonly Vector2[] _smoothedSquare2D = new Vector2[PoseFrame.LandmarkCount];
         private readonly Vector2[] _cameraNormalized2D = new Vector2[PoseFrame.LandmarkCount];
 
-        private bool _hadPreviousPose;
+        private int _poseHistoryCount;
         private float _smoothedGroundOffset;
         private bool _groundOffsetInitialized;
 
@@ -125,7 +126,7 @@ namespace RehabTrainer.AI
                 {
                     enableSmoothing = value;
                     _filter?.Reset();
-                    _hadPreviousPose = false;
+                    _poseHistoryCount = 0;
                 }
             }
         }
@@ -312,7 +313,7 @@ namespace RehabTrainer.AI
             }
             else
             {
-                _hadPreviousPose = false;
+                _poseHistoryCount = 0;
                 _groundOffsetInitialized = false;
                 Array.Clear(_visibilityBuffer, 0, PoseFrame.LandmarkCount);
             }
@@ -360,7 +361,7 @@ namespace RehabTrainer.AI
             _estimator = new BlazePoseEstimator();
             _estimator.Initialize(poseDetectionModel, poseLandmarksModel, preprocessShader, preferGpu);
             _filter.Reset();
-            _hadPreviousPose = false;
+            _poseHistoryCount = 0;
             _groundOffsetInitialized = false;
         }
 
@@ -423,10 +424,20 @@ namespace RehabTrainer.AI
 
         private void UpdateSpatialJitterMetric(Vector3[] currentHipLandmarks)
         {
-            if (!_hadPreviousPose)
+            const float invSqrt6 = 0.40824829f;
+
+            if (_poseHistoryCount == 0)
             {
                 Array.Copy(currentHipLandmarks, _prevHipLandmarks, PoseFrame.LandmarkCount);
-                _hadPreviousPose = true;
+                _poseHistoryCount = 1;
+                return;
+            }
+
+            if (_poseHistoryCount == 1)
+            {
+                Array.Copy(_prevHipLandmarks, _prev2HipLandmarks, PoseFrame.LandmarkCount);
+                Array.Copy(currentHipLandmarks, _prevHipLandmarks, PoseFrame.LandmarkCount);
+                _poseHistoryCount = 2;
                 return;
             }
 
@@ -437,17 +448,18 @@ namespace RehabTrainer.AI
             {
                 if (_visibilityBuffer[i] >= 0.5f)
                 {
-                    float dist = Vector3.Distance(currentHipLandmarks[i], _prevHipLandmarks[i]);
-                    sumSqMeters += dist * dist;
+                    Vector3 secondDiff = currentHipLandmarks[i] - (2f * _prevHipLandmarks[i]) + _prev2HipLandmarks[i];
+                    sumSqMeters += secondDiff.sqrMagnitude;
                     count++;
                 }
             }
 
+            Array.Copy(_prevHipLandmarks, _prev2HipLandmarks, PoseFrame.LandmarkCount);
             Array.Copy(currentHipLandmarks, _prevHipLandmarks, PoseFrame.LandmarkCount);
 
             if (count > 0)
             {
-                float rmsMm = Mathf.Sqrt(sumSqMeters / count) * 1000f;
+                float rmsMm = Mathf.Sqrt(sumSqMeters / count) * invSqrt6 * 1000f;
                 _spatialJitterMm = Mathf.Lerp(_spatialJitterMm, rmsMm, 0.15f);
             }
         }
