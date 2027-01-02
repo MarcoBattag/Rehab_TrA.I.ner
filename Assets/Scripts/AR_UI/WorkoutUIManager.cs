@@ -6,6 +6,7 @@ using System.Text;
 using RehabTrainer.Core;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
@@ -92,6 +93,7 @@ namespace RehabTrainer.AR_UI
         {
             public string exerciseName;
             public int reps;
+            public int holdSeconds;
             public int completedSets;
             public int totalSets;
             public float durationSeconds;
@@ -359,11 +361,13 @@ namespace RehabTrainer.AR_UI
         // Session statistics
         private int _currentSetReps;
         private int _completedSetsReps;
+        private int _completedSetsHoldSeconds;
         private int _completedSetsCount;
         private int _sampleCount;
         private double _matchPercentSum;
         private int _errorEventCount;
         private bool _wasInErrorState;
+        private bool _painSliderTriggerBound;
         private WorkoutSessionRecord _lastSavedRecord;
 
         // Exercise selection state (requires explicit Confirm button press)
@@ -1196,7 +1200,11 @@ namespace RehabTrainer.AR_UI
             if (rotateAvatarButton != null) rotateAvatarButton.onClick.AddListener(ToggleWorkoutOrientation);
 
             // Summary controls
-            if (summaryPainSlider != null) summaryPainSlider.onValueChanged.AddListener(HandlePainSliderChanged);
+            if (summaryPainSlider != null)
+            {
+                summaryPainSlider.onValueChanged.AddListener(HandlePainSliderChanged);
+                BindPainSliderPointerTrigger();
+            }
             if (retryButton != null) retryButton.onClick.AddListener(RetryLastWorkout);
             if (backToMenuButton != null) backToMenuButton.onClick.AddListener(ShowHome);
             if (summaryChooseExerciseButton != null) summaryChooseExerciseButton.onClick.AddListener(ShowExerciseSelect);
@@ -1847,12 +1855,15 @@ namespace RehabTrainer.AR_UI
 
             string patient = string.IsNullOrWhiteSpace(UserProfile.userName) ? "Paziente" : UserProfile.userName.Trim();
             StringBuilder csv = new StringBuilder();
-            csv.AppendLine("Data;Esercizio;Ripetizioni_o_Secondi;Serie_Completate;Serie_Totali;Durata_Sec;Match_Medio_Pct;Correzioni;Dolore_VAS");
+            csv.AppendLine("Data;Esercizio;Ripetizioni;Secondi_Hold;Serie_Completate;Serie_Totali;Durata_Sec;Match_Medio_Pct;Correzioni;Dolore_VAS");
             for (int i = 0; i < _sessionHistory.Count; i++)
             {
                 WorkoutSessionRecord r = _sessionHistory[i];
+                bool singleHold = IsHoldRecordName(r.exerciseName);
+                int csvReps = singleHold ? 0 : r.reps;
+                int csvHold = singleHold ? (r.holdSeconds > 0 ? r.holdSeconds : r.reps) : r.holdSeconds;
                 string painStr = r.painScore >= 0 ? r.painScore.ToString() : "";
-                csv.AppendLine($"{EscapeCsvField(r.timestamp)};{EscapeCsvField(r.exerciseName)};{r.reps};{r.completedSets};{r.totalSets};{Mathf.RoundToInt(r.durationSeconds)};{Mathf.RoundToInt(r.avgMatchPercent)};{r.correctionCount};{painStr}");
+                csv.AppendLine($"{EscapeCsvField(r.timestamp)};{EscapeCsvField(r.exerciseName)};{csvReps};{csvHold};{r.completedSets};{r.totalSets};{Mathf.RoundToInt(r.durationSeconds)};{Mathf.RoundToInt(r.avgMatchPercent)};{r.correctionCount};{painStr}");
             }
 
             string csvContent = csv.ToString();
@@ -1885,7 +1896,8 @@ namespace RehabTrainer.AR_UI
                 {
                     WorkoutSessionRecord r = _sessionHistory[i];
                     string pain = r.painScore >= 0 ? $" | Dolore {r.painScore}/10" : string.Empty;
-                    summary.AppendLine($"• {r.timestamp} — {r.exerciseName}: {r.completedSets}/{r.totalSets} serie, {r.reps} reps/s, Match {Mathf.RoundToInt(r.avgMatchPercent)}%{pain}");
+                    string vol = FormatRecordVolumeCompact(r);
+                    summary.AppendLine($"• {r.timestamp} — {r.exerciseName}: {r.completedSets}/{r.totalSets} serie, {vol}, Match {Mathf.RoundToInt(r.avgMatchPercent)}%{pain}");
                 }
             }
 
@@ -2725,7 +2737,10 @@ namespace RehabTrainer.AR_UI
 
         private void CompleteCurrentSet()
         {
-            _completedSetsReps += TargetRepsPerSet;
+            if (IsHoldExercise(CurrentExercise))
+                _completedSetsHoldSeconds += TargetRepsPerSet;
+            else
+                _completedSetsReps += TargetRepsPerSet;
             _currentSetReps = 0;
             SetCorrectionBanner(false, string.Empty);
 
@@ -3275,6 +3290,7 @@ namespace RehabTrainer.AR_UI
             _sessionElapsed = 0f;
             _currentSetReps = 0;
             _completedSetsReps = 0;
+            _completedSetsHoldSeconds = 0;
             _completedSetsCount = 0;
             _sampleCount = 0;
             _matchPercentSum = 0d;
@@ -3285,19 +3301,23 @@ namespace RehabTrainer.AR_UI
         private WorkoutSessionRecord BuildSessionRecord()
         {
             float avgMatch = _sampleCount > 0 ? (float)(_matchPercentSum / _sampleCount) : 0f;
-            int totalReps = _completedSetsReps + _currentSetReps;
+            bool currentIsHold = IsHoldExercise(CurrentExercise);
+            int dynamicRepsTotal = _completedSetsReps + (currentIsHold ? 0 : _currentSetReps);
+            int holdSecondsTotal = _completedSetsHoldSeconds + (currentIsHold ? _currentSetReps : 0);
+            int primaryRepsMetric = (!_isCircuitMode && currentIsHold) ? holdSecondsTotal : dynamicRepsTotal;
             DateTime now = DateTime.Now;
 
             return new WorkoutSessionRecord
             {
                 exerciseName = _isCircuitMode ? _activeCircuitName : GetExerciseDisplayName(CurrentExercise),
-                reps = totalReps,
+                reps = primaryRepsMetric,
+                holdSeconds = holdSecondsTotal,
                 completedSets = _completedSetsCount,
                 totalSets = TargetSets,
                 durationSeconds = _sessionElapsed,
                 avgMatchPercent = avgMatch,
                 correctionCount = _errorEventCount,
-                painScore = 0,
+                painScore = -1,
                 timestamp = now.ToString("dd/MM/yyyy  HH:mm"),
                 isoDate = now.ToString("yyyy-MM-dd")
             };
@@ -3313,7 +3333,16 @@ namespace RehabTrainer.AR_UI
                 string unit = _isCircuitMode ? "esercizi" : "serie";
                 if (!_isCircuitMode && IsHoldExercise(CurrentExercise))
                 {
-                    summaryRepsText.text = $"Secondi in hold: {record.reps}s  ({record.completedSets}/{record.totalSets} {unit})";
+                    int sec = record.holdSeconds > 0 ? record.holdSeconds : record.reps;
+                    summaryRepsText.text = $"Secondi in hold: {sec}s  ({record.completedSets}/{record.totalSets} {unit})";
+                }
+                else if (_isCircuitMode && record.reps > 0 && record.holdSeconds > 0)
+                {
+                    summaryRepsText.text = $"Ripetizioni: {record.reps}  •  Hold: {record.holdSeconds}s  ({record.completedSets}/{record.totalSets} {unit})";
+                }
+                else if (_isCircuitMode && record.reps == 0 && record.holdSeconds > 0)
+                {
+                    summaryRepsText.text = $"Secondi in hold: {record.holdSeconds}s  ({record.completedSets}/{record.totalSets} {unit})";
                 }
                 else
                 {
@@ -3334,9 +3363,28 @@ namespace RehabTrainer.AR_UI
                 summaryErrorsText.text = $"Correzioni Rilevate: {record.correctionCount}";
 
             if (summaryPainSlider != null)
-                summaryPainSlider.SetValueWithoutNotify(Mathf.Clamp(record.painScore, 0, 10));
+                summaryPainSlider.SetValueWithoutNotify(record.painScore >= 0 ? Mathf.Clamp(record.painScore, 0, 10) : 0);
 
-            UpdatePainLabel(Mathf.Clamp(record.painScore, 0, 10));
+            UpdatePainLabel(record.painScore);
+        }
+
+        private void BindPainSliderPointerTrigger()
+        {
+            if (_painSliderTriggerBound || summaryPainSlider == null)
+                return;
+
+            _painSliderTriggerBound = true;
+            EventTrigger trigger = summaryPainSlider.GetComponent<EventTrigger>() ?? summaryPainSlider.gameObject.AddComponent<EventTrigger>();
+            if (trigger.triggers == null)
+                trigger.triggers = new List<EventTrigger.Entry>();
+
+            EventTrigger.Entry pointerDown = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+            pointerDown.callback.AddListener(_ =>
+            {
+                if (summaryPainSlider != null)
+                    HandlePainSliderChanged(summaryPainSlider.value);
+            });
+            trigger.triggers.Add(pointerDown);
         }
 
         private void HandlePainSliderChanged(float value)
@@ -3355,6 +3403,13 @@ namespace RehabTrainer.AR_UI
         {
             if (summaryPainValueText == null)
                 return;
+
+            if (score < 0)
+            {
+                summaryPainValueText.text = "Dolore percepito (VAS): Non registrato (tocca lo slider 0–10)";
+                summaryPainValueText.color = darkTextColor;
+                return;
+            }
 
             summaryPainValueText.text = $"Dolore percepito (VAS): {score} / 10 — {GetPainLabel(score)}";
             if (score <= 3)
@@ -3542,9 +3597,7 @@ namespace RehabTrainer.AR_UI
                 {
                     string setsInfo = rec.totalSets > 0 ? $"  •  Serie: {rec.completedSets}/{rec.totalSets}" : string.Empty;
                     string painInfo = rec.painScore >= 0 ? $"  •  VAS: {rec.painScore}/10" : string.Empty;
-                    string metricPrefix = IsHoldRecordName(rec.exerciseName)
-                        ? $"Hold: {rec.reps}s"
-                        : $"Reps: {rec.reps}";
+                    string metricPrefix = FormatRecordVolumeLabel(rec);
                     statsTxt.text = $"{metricPrefix}{setsInfo}  •  {FormatDuration(rec.durationSeconds)}{painInfo}";
                 }
 
@@ -3554,6 +3607,36 @@ namespace RehabTrainer.AR_UI
                     matchTxt.color = EvaluateMatchColor(rec.avgMatchPercent);
                 }
             }
+        }
+
+        private static string FormatRecordVolumeLabel(WorkoutSessionRecord rec)
+        {
+            if (rec == null) return "Reps: 0";
+            if (IsHoldRecordName(rec.exerciseName))
+            {
+                int sec = rec.holdSeconds > 0 ? rec.holdSeconds : rec.reps;
+                return $"Hold: {sec}s";
+            }
+            if (rec.holdSeconds > 0 && rec.reps > 0)
+                return $"Reps: {rec.reps}  •  Hold: {rec.holdSeconds}s";
+            if (rec.holdSeconds > 0 && rec.reps == 0)
+                return $"Hold: {rec.holdSeconds}s";
+            return $"Reps: {rec.reps}";
+        }
+
+        private static string FormatRecordVolumeCompact(WorkoutSessionRecord rec)
+        {
+            if (rec == null) return "0 reps";
+            if (IsHoldRecordName(rec.exerciseName))
+            {
+                int sec = rec.holdSeconds > 0 ? rec.holdSeconds : rec.reps;
+                return $"{sec}s hold";
+            }
+            if (rec.holdSeconds > 0 && rec.reps > 0)
+                return $"{rec.reps} reps + {rec.holdSeconds}s hold";
+            if (rec.holdSeconds > 0 && rec.reps == 0)
+                return $"{rec.holdSeconds}s hold";
+            return $"{rec.reps} reps";
         }
 
         private static bool IsHoldRecordName(string exerciseName)
