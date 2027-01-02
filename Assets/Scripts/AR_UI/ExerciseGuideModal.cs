@@ -319,8 +319,10 @@ namespace RehabTrainer.AR_UI
             EnsureLivePreviewCamera();
 
             _ghostWasPlayingBeforeGuide = ghostController.IsPlaying;
+            int previewSide = ghostController.CurrentSideIndex;
+            ghostController.ClearErrorHighlight(immediate: true);
             ghostController.SetGuidePreviewActive(true);
-            ghostController.SetExercise(exercise);
+            ghostController.SetExerciseSide(exercise, previewSide);
             ghostController.ResumeAnimation();
 
             _previewYawOffset = 0f;
@@ -395,9 +397,9 @@ namespace RehabTrainer.AR_UI
             camGo.hideFlags = HideFlags.HideAndDontSave;
             _livePreviewCamera = camGo.AddComponent<Camera>();
             _livePreviewCamera.clearFlags = CameraClearFlags.SolidColor;
-            if (previewBackgroundColor.r < 0.25f && previewBackgroundColor.g < 0.30f && previewBackgroundColor.b < 0.35f)
+            if (previewBackgroundColor.grayscale > 0.45f)
             {
-                previewBackgroundColor = new Color(0.84f, 0.92f, 0.94f, 1f);
+                previewBackgroundColor = new Color(0.08f, 0.14f, 0.19f, 1f);
             }
             _livePreviewCamera.backgroundColor = previewBackgroundColor;
             _livePreviewCamera.fieldOfView = 42f;
