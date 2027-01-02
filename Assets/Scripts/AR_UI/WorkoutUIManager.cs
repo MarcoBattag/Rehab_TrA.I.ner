@@ -1828,6 +1828,18 @@ namespace RehabTrainer.AR_UI
             return valTxt;
         }
 
+        private static string EscapeCsvField(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return string.Empty;
+
+            bool needsQuotes = value.IndexOf(';') >= 0
+                            || value.IndexOf('"') >= 0
+                            || value.IndexOf('\n') >= 0
+                            || value.IndexOf('\r') >= 0;
+            return needsQuotes ? $"\"{value.Replace("\"", "\"\"")}\"" : value;
+        }
+
         public void ExportPhysioReport()
         {
             if (UserProfile == null)
@@ -1840,14 +1852,15 @@ namespace RehabTrainer.AR_UI
             {
                 WorkoutSessionRecord r = _sessionHistory[i];
                 string painStr = r.painScore >= 0 ? r.painScore.ToString() : "";
-                csv.AppendLine($"{r.timestamp};{r.exerciseName};{r.reps};{r.completedSets};{r.totalSets};{Mathf.RoundToInt(r.durationSeconds)};{Mathf.RoundToInt(r.avgMatchPercent)};{r.correctionCount};{painStr}");
+                csv.AppendLine($"{EscapeCsvField(r.timestamp)};{EscapeCsvField(r.exerciseName)};{r.reps};{r.completedSets};{r.totalSets};{Mathf.RoundToInt(r.durationSeconds)};{Mathf.RoundToInt(r.avgMatchPercent)};{r.correctionCount};{painStr}");
             }
 
+            string csvContent = csv.ToString();
             string fileName = $"RehabTrainer_Report_{DateTime.Now:yyyyMMdd_HHmm}.csv";
             string filePath = Path.Combine(Application.persistentDataPath, fileName);
             try
             {
-                File.WriteAllText(filePath, csv.ToString(), Encoding.UTF8);
+                File.WriteAllText(filePath, csvContent, new UTF8Encoding(true));
             }
             catch (Exception ex)
             {
@@ -1882,19 +1895,37 @@ namespace RehabTrainer.AR_UI
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
             {
+                using (AndroidJavaClass unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+                using (AndroidJavaObject activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
                 using (AndroidJavaClass intentClass = new AndroidJavaClass("android.content.Intent"))
                 using (AndroidJavaObject intentObj = new AndroidJavaObject("android.content.Intent"))
                 {
-                    intentObj.Call<AndroidJavaObject>("setAction", intentClass.GetStatic<string>("ACTION_SEND"));
-                    intentObj.Call<AndroidJavaObject>("setType", "text/plain");
-                    intentObj.Call<AndroidJavaObject>("putExtra", intentClass.GetStatic<string>("EXTRA_SUBJECT"), $"Report Rehab TrA.I.ner - {patient}");
-                    intentObj.Call<AndroidJavaObject>("putExtra", intentClass.GetStatic<string>("EXTRA_TEXT"), shareText);
-
-                    using (AndroidJavaClass unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
-                    using (AndroidJavaObject activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
-                    using (AndroidJavaObject chooser = intentClass.CallStatic<AndroidJavaObject>("createChooser", intentObj, "Condividi Report Fisioterapista"))
+                    AndroidJavaObject csvUri = TryExportCsvToAndroidDownloads(activity, fileName, csvContent);
+                    try
                     {
-                        activity.Call("startActivity", chooser);
+                        intentObj.Call<AndroidJavaObject>("setAction", intentClass.GetStatic<string>("ACTION_SEND"));
+                        intentObj.Call<AndroidJavaObject>("putExtra", intentClass.GetStatic<string>("EXTRA_SUBJECT"), $"Report Rehab TrA.I.ner - {patient}");
+                        intentObj.Call<AndroidJavaObject>("putExtra", intentClass.GetStatic<string>("EXTRA_TEXT"), shareText);
+
+                        if (csvUri != null)
+                        {
+                            intentObj.Call<AndroidJavaObject>("setType", "text/csv");
+                            intentObj.Call<AndroidJavaObject>("putExtra", intentClass.GetStatic<string>("EXTRA_STREAM"), csvUri);
+                            intentObj.Call<AndroidJavaObject>("addFlags", intentClass.GetStatic<int>("FLAG_GRANT_READ_URI_PERMISSION"));
+                        }
+                        else
+                        {
+                            intentObj.Call<AndroidJavaObject>("setType", "text/plain");
+                        }
+
+                        using (AndroidJavaObject chooser = intentClass.CallStatic<AndroidJavaObject>("createChooser", intentObj, "Condividi Report Fisioterapista"))
+                        {
+                            activity.Call("startActivity", chooser);
+                        }
+                    }
+                    finally
+                    {
+                        csvUri?.Dispose();
                     }
                 }
             }
@@ -1907,6 +1938,59 @@ namespace RehabTrainer.AR_UI
             if (_profileExportFeedbackText != null)
                 _profileExportFeedbackText.text = $"Report esportato e copiato ({fileName})";
         }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private static AndroidJavaObject TryExportCsvToAndroidDownloads(AndroidJavaObject activity, string fileName, string csvContent)
+        {
+            if (activity == null)
+                return null;
+
+            try
+            {
+                using (AndroidJavaClass buildVersion = new AndroidJavaClass("android.os.Build$VERSION"))
+                {
+                    if (buildVersion.GetStatic<int>("SDK_INT") < 29)
+                        return null;
+                }
+
+                using (AndroidJavaObject resolver = activity.Call<AndroidJavaObject>("getContentResolver"))
+                using (AndroidJavaObject values = new AndroidJavaObject("android.content.ContentValues"))
+                using (AndroidJavaClass downloadsClass = new AndroidJavaClass("android.provider.MediaStore$Downloads"))
+                using (AndroidJavaObject externalUri = downloadsClass.GetStatic<AndroidJavaObject>("EXTERNAL_CONTENT_URI"))
+                {
+                    values.Call("put", "_display_name", fileName);
+                    values.Call("put", "mime_type", "text/csv");
+                    values.Call("put", "relative_path", "Download/RehabTrainer");
+
+                    AndroidJavaObject itemUri = resolver.Call<AndroidJavaObject>("insert", externalUri, values);
+                    if (itemUri == null)
+                        return null;
+
+                    using (AndroidJavaObject outputStream = resolver.Call<AndroidJavaObject>("openOutputStream", itemUri))
+                    {
+                        if (outputStream == null)
+                        {
+                            itemUri.Dispose();
+                            return null;
+                        }
+
+                        using (AndroidJavaObject writer = new AndroidJavaObject("java.io.OutputStreamWriter", outputStream, "UTF-8"))
+                        {
+                            writer.Call("write", "\uFEFF" + csvContent);
+                            writer.Call("flush");
+                        }
+                    }
+
+                    return itemUri;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[WorkoutUIManager] MediaStore CSV export fallback to text share: {ex.Message}");
+                return null;
+            }
+        }
+#endif
 
         /// <summary>
         /// Hides obsolete Settings rows:
